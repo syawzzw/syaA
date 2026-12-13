@@ -26,6 +26,127 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin, urlparse, urlunparse
 
 
+# ============================================================
+#  高 DPI 适配
+#  默认的 DPI Unaware 进程会被 Windows 按 96DPI 渲染后整体拉伸到系统缩放比例
+#  （本机 4K + 200% → 放大 2 倍），字体边缘与 1px 描边全部被插值糊掉。
+#  下面三件事必须在创建任何 Tk 窗口之前完成：
+#    1) 声明 System DPI Aware，让 Tk 直接按物理像素渲染
+#    2) 算出 UI_SCALE（屏幕DPI / 96）
+#    3) 用 _px() 把"按 96DPI 设计"的逻辑像素换算成物理像素
+# ============================================================
+def _enable_dpi_awareness():
+    """把进程设为 System DPI Aware。
+
+    选 System(1) 而非 Per-Monitor(2)：本机接了虚拟显示器（OrayIddDriver /
+    LuminonCore IDDCX），Per-Monitor 模式在跨屏拖动时会触发 Tk 8.6
+    处理不了的重排（scaling 不会跟着变，控件会忽大忽小）。
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return True
+    except Exception:
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+            return True
+        except Exception:
+            return False
+
+
+def _detect_ui_scale():
+    """返回 屏幕DPI / 96，即「逻辑像素 → 物理像素」的换算系数（1.0 / 1.25 / 1.5 / 2.0）"""
+    if os.name != "nt":
+        return 1.0
+    try:
+        import ctypes
+        hdc = ctypes.windll.user32.GetDC(0)
+        dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)  # LOGPIXELSX
+        ctypes.windll.user32.ReleaseDC(0, hdc)
+        return max(1.0, float(dpi) / 96.0)
+    except Exception:
+        return 1.0
+
+
+_enable_dpi_awareness()
+UI_SCALE = _detect_ui_scale()
+
+
+def _px(v):
+    """把按 96DPI 设计的逻辑像素换算成当前缩放下的物理像素。
+
+    支持标量与元组（padx=(10, 0) 这类写法），其余类型原样返回。
+    """
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return int(round(v * UI_SCALE))
+    if isinstance(v, (tuple, list)):
+        return tuple(_px(x) for x in v)
+    return v
+
+
+def _install_layout_scaler():
+    """统一缩放 pack / grid / place 的 padx / pady / ipadx / ipady。
+
+    全文件有 160+ 处 padx/pady 字面量，逐个改既容易漏、后续新增代码也会忘记。
+    在布局入口统一换算，业务代码里的数值保持"按 96DPI 设计"的原样，
+    改缩放比例时只需要动 UI_SCALE。
+    """
+    keys = ("padx", "pady", "ipadx", "ipady")
+
+    def _wrap(orig):
+        def _layout(self, cnf=None, **kw):
+            if isinstance(cnf, dict):
+                cnf = {k: (_px(v) if k in keys else v) for k, v in cnf.items()}
+            for k in keys:
+                if k in kw:
+                    kw[k] = _px(kw[k])
+            if cnf is None:
+                return orig(self, **kw)
+            return orig(self, cnf, **kw)
+        return _layout
+
+    for _name in ("pack", "grid", "place"):
+        _orig = getattr(tk.Widget, _name, None)
+        if _orig is not None:
+            setattr(tk.Widget, _name, _wrap(_orig))
+
+
+_install_layout_scaler()
+
+
+def _geom(w, h, x=None, y=None):
+    """生成按当前缩放换算后的 geometry 字符串（参数均为 96DPI 逻辑像素）"""
+    s = "{}x{}".format(_px(w), _px(h))
+    if x is not None and y is not None:
+        s += "+{}+{}".format(_px(x), _px(y))
+    return s
+
+
+_GEOM_RE = re.compile(r"^(\d+)x(\d+)(?:([+-])(\d+)([+-])(\d+))?$")
+
+
+def _geom_scale(geom_str, factor):
+    """按系数缩放 geometry 字符串（"1047x780+620+213"）。
+
+    配置文件里的 window_geometry 始终按 96DPI 逻辑像素记录，
+    这样换屏幕 / 改缩放比例时不会把窗口尺寸带跑偏。
+    """
+    m = _GEOM_RE.match((geom_str or "").strip())
+    if not m:
+        return geom_str
+    out = "{}x{}".format(int(round(int(m.group(1)) * factor)),
+                         int(round(int(m.group(2)) * factor)))
+    if m.group(3):
+        out += "{}{}{}{}".format(
+            m.group(3), int(round(int(m.group(4)) * factor)),
+            m.group(5), int(round(int(m.group(6)) * factor)))
+    return out
+
 
 # ============================================================
 #  全局配置
@@ -98,80 +219,104 @@ except Exception as _e:
 DOUYIN_SCRIPT = os.path.join(TOOLS_DIR, "douyin_selenium.py")
 
 # ============================================================
-#  主题配色方案（功能12：暗色主题）
+#  主题配色方案（暖夜琥珀方向：暗调暖炭 + 琥珀金强调，亮色为同族暖纸）
 # ============================================================
 THEMES = {
     "light": {
-        "bg": "#EEF0F4",          # 外壳底色（导航/内容区之间）
-        "fg": "#1F2328",
-        "frame_bg": "#FFFFFF",    # 卡片底色（页面内容都在这层上）
-        "text_bg": "#FFFFFF",
-        "text_fg": "#1F2328",
-        "button_bg": "#F2F3F5",
-        "button_fg": "#1F2328",
+        "bg": "#F0EAE0",          # 外壳底色（暖纸）
+        "fg": "#231F1A",
+        "frame_bg": "#FBF8F2",    # 卡片底色
+        "text_bg": "#FBF8F2",
+        "text_fg": "#231F1A",
+        "button_bg": "#EFE9DD",
+        "button_fg": "#231F1A",
         "entry_bg": "#FFFFFF",
-        "entry_fg": "#1F2328",
-        "log_bg": "#FFFFFF",
-        "log_fg": "#1F2328",
-        "separator": "#E3E6EA",
-        "accent": "#2F6FEB",
-        "section_title": "#2F6FEB",
-        "tag_black": "#CC3333",
-        "tag_good": "#00AA00",
-        "tag_none": "#888888",
-        # ---- 新增语义色 ----
-        "nav_bg": "#F7F8FA",
-        "nav_fg": "#4A5159",
-        "nav_active_bg": "#E7EFFD",
-        "nav_group_fg": "#9AA0A6",
-        "border": "#DCE0E5",
-        "heading_bg": "#F7F8FA",
-        "heading_fg": "#5B626B",
-        "hover": "#EAF1FB",
-        "muted": "#6B7280",
-        "danger": "#D14343",
+        "entry_fg": "#231F1A",
+        "log_bg": "#FBF8F2",
+        "log_fg": "#231F1A",
+        "separator": "#E2DACC",
+        "accent": "#B87514",       # 琥珀（亮色下用深一档保证可读）
+        "accent_fg": "#FFFFFF",    # 琥珀实心填充上的文字
+        "accent_hover": "#CE8A28", # 主按钮悬停
+        "brand_bg": "#F3E7CE",     # 导航品牌小卡
+        "section_title": "#B87514",
+        "tag_black": "#B8433C",
+        "tag_good": "#5F7A22",
+        "tag_none": "#8A8272",
+        # ---- 语义色 ----
+        "nav_bg": "#F5F0E6",
+        "nav_fg": "#5B5343",
+        "nav_active_bg": "#F3E4C6",
+        "nav_group_fg": "#A39A86",
+        "border": "#DFD7C6",
+        "heading_bg": "#F3EEE3",
+        "heading_fg": "#6B6250",
+        "hover": "#F5EBD8",
+        "muted": "#6E6553",
+        "danger": "#C04540",
     },
     "dark": {
-        "bg": "#18191A",
-        "fg": "#D7DBE0",
-        "frame_bg": "#222325",
-        "text_bg": "#222325",
-        "text_fg": "#D7DBE0",
-        "button_bg": "#2E3033",
-        "button_fg": "#D7DBE0",
-        "entry_bg": "#1C1D1F",
-        "entry_fg": "#D7DBE0",
-        "log_bg": "#222325",
-        "log_fg": "#D7DBE0",
-        "separator": "#35383C",
-        "accent": "#4C8DFF",
-        "section_title": "#6FA8FF",
-        "tag_black": "#F44747",
-        "tag_good": "#6A9955",
-        "tag_none": "#808080",
-        "nav_bg": "#1D1E20",
-        "nav_fg": "#A8AEB6",
-        "nav_active_bg": "#2B3340",
-        "nav_group_fg": "#6B7178",
-        "border": "#33363A",
-        "heading_bg": "#2A2C2F",
-        "heading_fg": "#9BA2AA",
-        "hover": "#2A3442",
-        "muted": "#8A9099",
-        "danger": "#E06060",
+        "bg": "#14100D",           # 外壳暖炭黑
+        "fg": "#EFE7D8",            # 奶油色文字
+        "frame_bg": "#1B1712",      # 卡片
+        "text_bg": "#161210",       # 文本区（比卡片深一档）
+        "text_fg": "#EFE7D8",
+        "button_bg": "#262019",
+        "button_fg": "#D9CEBB",
+        "entry_bg": "#12100C",
+        "entry_fg": "#EFE7D8",
+        "log_bg": "#161210",
+        "log_fg": "#D9CEBB",
+        "separator": "#322A20",
+        "accent": "#E8A33D",         # 琥珀金
+        "accent_fg": "#241A08",      # 金底上配深褐文字
+        "accent_hover": "#F2B85C",
+        "brand_bg": "#211A12",
+        "section_title": "#F2B85C",
+        "tag_black": "#E5695E",
+        "tag_good": "#9CB567",
+        "tag_none": "#8D8371",
+        "nav_bg": "#181410",
+        "nav_fg": "#C4B79F",
+        "nav_active_bg": "#33270F",   # 琥珀 tint
+        "nav_group_fg": "#7A6E58",
+        "border": "#2E2619",
+        "heading_bg": "#231D15",
+        "heading_fg": "#C9BCA4",
+        "hover": "#241D13",
+        "muted": "#9C9078",
+        "danger": "#E5695E",
     },
 }
 
 # ============================================================
 #  UI 设计令牌（统一字体 / 间距，避免散落的魔法数字）
 # ============================================================
-UI_FONT = "Microsoft YaHei UI"   # 界面文字（含中文）
-UI_FONT_SIZE = 9
+UI_FONT = "Microsoft YaHei UI"   # 界面文字（含中文）；启动时自动升级为 MiSans
+UI_FONT_SIZE = 9                # pt：字体按 point 计，DPI 感知后 Tk scaling 会自动放大
 MONO_FONT = "Consolas"           # 番号 / 磁力 / 路径 / 日志
-PAD_ROW = 8                      # 同一区块内行间距
-PAD_SECTION = 12                 # 区块与区块之间
-NAV_WIDTH = 176                  # 左侧导航宽度
-PAGE_PAD = 16                    # 页面内容内边距
+PAD_ROW = _px(8)                 # 同一区块内行间距
+PAD_SECTION = _px(12)            # 区块与区块之间
+NAV_WIDTH = _px(176)             # 左侧导航宽度
+PAGE_PAD = _px(16)               # 页面内容内边距
+
+# 字体升级候选：几何感更强，本机有则替换雅黑（顺序即优先级）
+_FONT_CANDIDATES = ("MiSans", "HarmonyOS Sans SC")
+
+
+def _resolve_ui_font(root):
+    """运行时检测更好的界面字体，替换默认的微软雅黑（副作用：改写全局 UI_FONT）"""
+    global UI_FONT
+    try:
+        from tkinter import font as tkfont
+        families = set(tkfont.families(root))
+        for name in _FONT_CANDIDATES:
+            if name in families:
+                UI_FONT = name
+                return name
+    except Exception:
+        pass
+    return UI_FONT
 
 # 小说下载索引文件（记录每本书的已下载状态，用于增量更新）
 BOOK_INDEX_FILE = os.path.join(".", "output", "book", "book_index.json")
@@ -194,13 +339,15 @@ def load_config():
 
 
 def save_config(config_dict):
-    """保存配置到文件"""
+    """保存配置到文件。返回是否成功；失败不再静默吞掉，便于排查。"""
     config_path = os.path.normpath(CONFIG_FILE)
     try:
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(config_dict, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+        return True
+    except Exception as e:
+        print("[配置保存失败] {}: {}".format(config_path, e), file=sys.stderr)
+        return False
 
 # SQLite 数据库路径（放云盘上，其他电脑也能访问）
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "syaA.db")
@@ -582,6 +729,58 @@ def extract_fanhao_candidates(filename):
             candidates.append(cand)
 
     return candidates
+
+
+def _normalize_fanhao(s):
+    """番号归一化：去所有非字母数字字符并转小写。
+
+    用于 115 扫描的兜底匹配，消除以下分隔差异导致的等值查询失败：
+    - 文件名连字符 vs DB 空格：`052725-001-CARIB-C` vs `052725-001 CARIB`
+    - 下划线 vs 连字符：`062720_322-paco` vs `062720-322-paco`
+    """
+    return re.sub(r'[^0-9a-z]', '', (s or '').lower())
+
+
+def _build_norm_fanhao_index(con):
+    """构建全表番号归一化索引：{归一化番号: [numbers_name, ...]}
+
+    一次扫描只构建一次（约 3 万条，耗时可忽略），之后每文件 O(1) 查询。
+    同一归一化键对应多条记录时（如 -C/-UC 不同后缀）全部保留，与
+    _check_115_recursive 原有"更新所有同番号记录"的行为一致。
+    """
+    idx = {}
+    cur = con.cursor()
+    cur.execute("SELECT numbers_name, designation FROM av")
+    for nn, dg in cur.fetchall():
+        key = _normalize_fanhao(dg)
+        if key:
+            idx.setdefault(key, []).append(nn)
+    cur.close()
+    return idx
+
+
+def _fanhao_subject_keys(filename, candidates):
+    """从文件名生成归一化候选键列表（按优先级排序）。
+
+    依次尝试：文件名主体（去水印/扩展名/码制后缀）→ 各提取候选。
+    """
+    name = re.sub(r'\.\w{2,4}$', '', filename)
+    name = re.sub(r'^[\w.-]+\.(com|net|org)@', '', name, flags=re.IGNORECASE)
+    # 循环去结尾的码制后缀：-C / -C1 / -C2 / -UC（如 `...-CARIB-C` 只去最后的 -C）
+    for _ in range(2):
+        name = re.sub(r'-(?:UC|C\d?)$', '', name)
+    keys = []
+    seen = set()
+    nkey = _normalize_fanhao(name)
+    if nkey and nkey not in seen:
+        seen.add(nkey)
+        keys.append(nkey)
+    for c in candidates:
+        k = _normalize_fanhao(c)
+        if k and k not in seen:
+            seen.add(k)
+            keys.append(k)
+    return keys
 
 
 def is_western_designation(designation):
@@ -1063,12 +1262,18 @@ class _SideNav(tk.Frame):
         self.repaint()
 
     def _build_brand(self):
+        # 品牌区：accent 左条 + 内边距，做成小卡片（视觉锚点）
         self._brand = tk.Frame(self, bd=0, highlightthickness=0)
-        self._brand.pack(fill=tk.X, padx=16, pady=(16, 8))
-        self._brand_title = tk.Label(self._brand, text="syaA", anchor="w",
+        self._brand.pack(fill=tk.X, padx=12, pady=(14, 8))
+        self._brand_bar = tk.Frame(self._brand, width=_px(3), bd=0, highlightthickness=0)
+        self._brand_bar.pack(side=tk.LEFT, fill=tk.Y)
+        self._brand_box = tk.Frame(self._brand, bd=0, highlightthickness=0)
+        self._brand_box.pack(side=tk.LEFT, fill=tk.X, expand=True,
+                             padx=(10, 10), pady=(6, 6))
+        self._brand_title = tk.Label(self._brand_box, text="syaA", anchor="w",
                                      font=(UI_FONT, 13, "bold"))
         self._brand_title.pack(fill=tk.X)
-        self._brand_desc = tk.Label(self._brand, text="本地媒体工具箱", anchor="w",
+        self._brand_desc = tk.Label(self._brand_box, text="本地媒体工具箱", anchor="w",
                                     font=(UI_FONT, 8))
         self._brand_desc.pack(fill=tk.X)
 
@@ -1082,7 +1287,7 @@ class _SideNav(tk.Frame):
 
         row = tk.Frame(self._list, bd=0, highlightthickness=0)
         row.pack(fill=tk.X, padx=8, pady=1)
-        bar = tk.Frame(row, width=3, bd=0, highlightthickness=0)
+        bar = tk.Frame(row, width=_px(3), bd=0, highlightthickness=0)
         bar.pack(side=tk.LEFT, fill=tk.Y)
         label = tk.Label(row, text=name, anchor="w", padx=10, pady=6,
                          font=(UI_FONT, 9), cursor="hand2")
@@ -1125,9 +1330,11 @@ class _SideNav(tk.Frame):
     def repaint(self):
         c = self.colors
         self.configure(bg=c["nav_bg"])
-        self._brand.configure(bg=c["nav_bg"])
-        self._brand_title.configure(bg=c["nav_bg"], fg=c["fg"])
-        self._brand_desc.configure(bg=c["nav_bg"], fg=c["nav_group_fg"])
+        self._brand.configure(bg=c["brand_bg"])
+        self._brand_bar.configure(bg=c["accent"])
+        self._brand_box.configure(bg=c["brand_bg"])
+        self._brand_title.configure(bg=c["brand_bg"], fg=c["fg"])
+        self._brand_desc.configure(bg=c["brand_bg"], fg=c["muted"])
         self._list.configure(bg=c["nav_bg"])
         for h in self._headers:
             h.configure(bg=c["nav_bg"], fg=c["nav_group_fg"])
@@ -1173,6 +1380,11 @@ class _PageHost(ttk.Frame):
                          bg=self.colors["frame_bg"], fg=self.colors["fg"],
                          font=(UI_FONT, 13, "bold"))
         title.pack(fill=tk.X)
+        # 标题下的 accent 短下划线：页头与正文的视觉分隔锚点
+        uline = tk.Frame(header, height=_px(2), width=_px(28), bd=0, highlightthickness=0,
+                         bg=self.colors["accent"])
+        uline.pack(anchor="w", pady=(3, 0))
+        uline.pack_propagate(False)
         sub = tk.Label(header, text=desc, anchor="w",
                        bg=self.colors["frame_bg"], fg=self.colors["muted"],
                        font=(UI_FONT, 9))
@@ -1180,7 +1392,7 @@ class _PageHost(ttk.Frame):
         header.pack(fill=tk.X, padx=10, pady=(10, 8))
 
         self.pages[name] = tab
-        self._headers[name] = (header, title, sub)
+        self._headers[name] = (header, title, sub, uline)
         self.nav.add(name, group)
         return tab
 
@@ -1199,10 +1411,238 @@ class _PageHost(ttk.Frame):
             page.configure(bg=colors["frame_bg"],
                            highlightbackground=colors["border"],
                            highlightcolor=colors["border"])
-            header, title, sub = self._headers[name]
+            header, title, sub, uline = self._headers[name]
             header.configure(bg=colors["frame_bg"])
             title.configure(bg=colors["frame_bg"], fg=colors["fg"])
             sub.configure(bg=colors["frame_bg"], fg=colors["muted"])
+            uline.configure(bg=colors["accent"])
+
+
+# ============================================================
+#  布局构件：_Card / _Form / _BtnBar
+#  页面内部统一用这三个构件排版，替代手工 pack 行 + LabelFrame。
+#  业务代码只调工厂方法，对齐 / 间距 / 主题切换全部由构件负责。
+# ============================================================
+
+# 构件初始配色（_apply_theme 会更新并触发 _Card.restyle）
+_THEME_REF = THEMES["light"]
+
+
+class _Card(tk.Frame):
+    """内容卡片：1px 描边 + 标题栏（标题 / 右侧灰色小注）+ 内容区。
+
+    替代 ttk.LabelFrame（clam 主题下边框几乎不可见、分组感弱）。
+    主题切换时由 _Card.restyle() 统一重绘，页面代码无需关心配色。
+    """
+
+    _ALL = []   # 全部实例（随页面常驻，无需弱引用）
+
+    def __init__(self, master, title, sub=""):
+        c = _THEME_REF
+        tk.Frame.__init__(self, master, bd=0, highlightthickness=1,
+                          bg=c["frame_bg"],
+                          highlightbackground=c["border"],
+                          highlightcolor=c["border"])
+        _Card._ALL.append(self)
+
+        self._header = tk.Frame(self, bd=0, highlightthickness=0, bg=c["frame_bg"])
+        self._header.pack(fill=tk.X, padx=14, pady=(10, 8))
+        # 标题前 3px accent 竖条：扫一眼就能定位分区
+        self._tick = tk.Frame(self._header, width=_px(3), bd=0, highlightthickness=0,
+                              bg=c["accent"])
+        self._tick.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
+        self._title = tk.Label(self._header, text=title, anchor="w", bg=c["frame_bg"],
+                               fg=c["fg"], font=(UI_FONT, UI_FONT_SIZE, "bold"))
+        self._title.pack(side=tk.LEFT)
+        self._sub = None
+        if sub:
+            self._sub = tk.Label(self._header, text=sub, anchor="e", bg=c["frame_bg"],
+                                 fg=c["muted"], font=(UI_FONT, 8))
+            self._sub.pack(side=tk.RIGHT)
+
+        self._sep = tk.Frame(self, height=_px(1), bd=0, highlightthickness=0,
+                             bg=c["border"])
+        self._sep.pack(fill=tk.X, padx=14)
+
+        self.body = tk.Frame(self, bd=0, highlightthickness=0, bg=c["frame_bg"])
+        self.body.pack(fill=tk.BOTH, expand=True, padx=14, pady=(10, 12))
+
+    # ---- 便捷工厂：往内容区里放表单 / 动作条 ----
+    def form(self):
+        f = _Form(self.body)
+        f.pack(fill=tk.X)
+        return f
+
+    def btnbar(self):
+        b = _BtnBar(self.body)
+        b.pack(fill=tk.X, pady=(PAD_ROW + 2, 0))
+        return b
+
+    def footer(self):
+        """卡片底部固定行（放进度条等，不随内容伸缩）"""
+        f = ttk.Frame(self.body, style="Card.TFrame")
+        f.pack(fill=tk.X, pady=(2, 0))
+        return f
+
+    @classmethod
+    def restyle(cls, colors):
+        for card in cls._ALL:
+            try:
+                card.configure(bg=colors["frame_bg"],
+                               highlightbackground=colors["border"],
+                               highlightcolor=colors["border"])
+                card._header.configure(bg=colors["frame_bg"])
+                card._tick.configure(bg=colors["accent"])
+                card._title.configure(bg=colors["frame_bg"], fg=colors["fg"])
+                if card._sub is not None:
+                    card._sub.configure(bg=colors["frame_bg"], fg=colors["muted"])
+                card._sep.configure(bg=colors["border"])
+                card.body.configure(bg=colors["frame_bg"])
+            except tk.TclError:
+                continue
+
+
+class _Form(ttk.Frame):
+    """表单：每行一个子框架，行内 label 统一取宽、右对齐。
+
+    用法：
+        form = card.form()
+        self.a = form.entry("起始帖号", 12, value="3369770")
+        self.b = form.entry("结束帖号", 12, value="3380551")
+        form.br()                       # 换行
+        form.hint("说明文字")            # 灰色小注
+    注意不要用整表 grid：不同行的输入框宽度差异会把共享列撑爆，
+    导致其他行控件被推出可视区（已踩坑），所以按行独立排布。
+    """
+
+    def __init__(self, master):
+        super().__init__(master, style="Card.TFrame")
+        self._row = None      # 当前行容器
+        self._labels = []     # 当前行已放置的 label（br() 时统一宽度）
+
+    @staticmethod
+    def _dispw(text):
+        """估算显示宽度（CJK 记 2），用于统一 label 宽度"""
+        return sum(2 if ord(ch) > 127 else 1 for ch in text)
+
+    def _ensure_row(self):
+        if self._row is None:
+            self._row = ttk.Frame(self, style="Card.TFrame")
+            self._row.pack(fill=tk.X, pady=(0, 4))
+        return self._row
+
+    def br(self):
+        """换行：先把当前行所有 label 调成行内最大宽度再收行"""
+        if self._labels:
+            w = max(int(l.cget("width")) for l in self._labels)
+            for l in self._labels:
+                l.configure(width=w)
+        self._row = None
+        self._labels = []
+
+    def label(self, text):
+        lbl = ttk.Label(self._ensure_row(), text=text, anchor="e",
+                        width=max(self._dispw(text), 1))
+        lbl.pack(side=tk.LEFT, padx=(0, 6))
+        self._labels.append(lbl)
+        return lbl
+
+    def _put(self, w, padx=(0, PAD_ROW)):
+        w.pack(side=tk.LEFT, padx=padx)
+        return w
+
+    def entry(self, label, width, value="", mono=False):
+        """label + 输入框。label 传空串则只有输入框。"""
+        if label:
+            self.label(label)
+        kw = {"width": width}
+        if mono:
+            kw["font"] = (MONO_FONT, UI_FONT_SIZE)
+        e = ttk.Entry(self._ensure_row(), **kw)
+        if value:
+            e.insert(0, value)
+        return self._put(e)
+
+    def combo(self, label, width, values, default):
+        if label:
+            self.label(label)
+        cb = ttk.Combobox(self._ensure_row(), width=width,
+                          values=list(values), state="readonly")
+        cb.set(default if default in values else values[0])
+        return self._put(cb)
+
+    def check(self, text, var):
+        cb = ttk.Checkbutton(self._ensure_row(), text=text, variable=var)
+        return self._put(cb)
+
+    def button(self, text, command):
+        b = ttk.Button(self._ensure_row(), text=text, command=command)
+        return self._put(b)
+
+    def hint(self, text):
+        lbl = ttk.Label(self._ensure_row(), text=text, style="Hint.TLabel")
+        return self._put(lbl, padx=(4, 0))
+
+    def custom(self, widget, padx=(0, PAD_ROW)):
+        """放置任意自定义控件"""
+        widget.pack(in_=self._ensure_row(), side=tk.LEFT, padx=padx)
+        return widget
+
+
+class _BtnBar(ttk.Frame):
+    """动作条：主按钮居左、危险按钮统一收右，中间可插分隔。
+
+    一张卡片只应有一个 primary（蓝色主操作），让视线有明确落点；
+    删除类按钮放 danger()，靠右聚集，扫一眼就知道哪些是危险区。
+    """
+
+    def __init__(self, master):
+        super().__init__(master, style="Card.TFrame")
+        self._right = ttk.Frame(self, style="Card.TFrame")
+        self._right.pack(side=tk.RIGHT)
+        self._left = ttk.Frame(self, style="Card.TFrame")
+        self._left.pack(side=tk.LEFT)
+
+    def _btn(self, parent, text, command, style, padx):
+        b = ttk.Button(parent, text=text, command=command)
+        if style:
+            b.configure(style=style)
+        b.pack(side=tk.LEFT, padx=padx)
+        return b
+
+    def primary(self, text, command):
+        """主操作：蓝色实心，一卡一个"""
+        return self._btn(self._left, text, command, "Accent.TButton", (0, 10))
+
+    def add(self, text, command):
+        """普通次按钮（样式由文案层级自动归类）"""
+        return self._btn(self._left, text, command, None, (0, 8))
+
+    def ghost(self, text, command):
+        """轻按钮：快捷入口、低频操作"""
+        return self._btn(self._left, text, command, "Ghost.TButton", (0, 8))
+
+    def danger(self, text, command):
+        """危险操作：红色文字、悬停红底，统一收在动作条右侧"""
+        return self._btn(self._right, text, command, "Danger.TButton", (8, 0))
+
+    def sep(self):
+        """左右区之间的竖分隔线"""
+        s = ttk.Separator(self._left, orient=tk.VERTICAL)
+        s.pack(side=tk.LEFT, fill=tk.Y, padx=(4, 10))
+        return s
+
+    def entry(self, width, value=""):
+        e = ttk.Entry(self._left, width=width)
+        if value:
+            e.insert(0, value)
+        e.pack(side=tk.LEFT, padx=(0, 6))
+        return e
+
+    def label(self, text):
+        lbl = ttk.Label(self._left, text=text, style="Muted.TLabel")
+        lbl.pack(side=tk.LEFT, padx=(2, 4))
+        return lbl
 
 
 def _fmt_dur(sec):
@@ -1228,7 +1668,7 @@ class _ProgressRow(ttk.Frame):
     def __init__(self, master, bar_length=200):
         super().__init__(master)
         self.bar = ttk.Progressbar(self, orient=tk.HORIZONTAL, mode="determinate",
-                                   length=bar_length, maximum=100, value=0)
+                                   length=_px(bar_length), maximum=100, value=0)
         self.bar.pack(side=tk.LEFT)
         self.label = ttk.Label(self, text="", style="Hint.TLabel")
         self.label.pack(side=tk.LEFT, padx=(10, 0))
@@ -1318,24 +1758,46 @@ class SyaApp:
         self.root = tk.Tk()
         self.root.title("syaA 工具箱")
 
+        # DPI 感知后 Tk 会自动把 scaling 设成 DPI/72；个别环境读不到真实 DPI 时兜底校正，
+        # 否则字体会按 96DPI 渲染，在 4K 屏上小到看不清。
+        try:
+            _want_scaling = UI_SCALE * 96.0 / 72.0
+            if abs(float(self.root.tk.call("tk", "scaling")) - _want_scaling) > 0.05:
+                self.root.tk.call("tk", "scaling", _want_scaling)
+        except Exception:
+            pass
+
         # 加载持久化配置
         self.config = load_config()
 
         # 恢复窗口大小和位置（默认值按左侧导航布局加宽）
+        # 最小高度 780：论坛爬取页三张卡片 + 底部常驻日志区需要约 780px 才能
+        # 全部舒展，否则 Tk 会压缩卡片导致离线爬取按钮被裁掉。[FIX 2026-11-09]
         win_geom = self.config.get("window_geometry", "")
         if win_geom:
             try:
-                self.root.geometry(win_geom)
+                # 配置里存的是 96DPI 逻辑像素，这里换算成物理像素再应用
+                self.root.geometry(_geom_scale(win_geom, UI_SCALE))
+                self.root.update_idletasks()
+                if self.root.winfo_height() < _px(780):
+                    # 只抬高度，保留用户保存的宽度与位置
+                    self.root.geometry("{}x{}+{}+{}".format(
+                        self.root.winfo_width(), _px(780),
+                        self.root.winfo_x(), self.root.winfo_y()))
             except Exception:
-                self.root.geometry("1280x820")
+                self.root.geometry(_geom(1280, 820))
         else:
             self.root.geometry(self._default_geometry())
-        self.root.minsize(1040, 660)
+        self.root.minsize(_px(1040), _px(780))
 
-        # 主题（功能12：暗色主题）
-        self.current_theme = self.config.get("theme", "light")
-        self.theme_colors = THEMES.get(self.current_theme, THEMES["light"])
+        # 主题（工业深空：暗色优先）
+        self.current_theme = self.config.get("theme", "dark")
+        self.theme_colors = THEMES.get(self.current_theme, THEMES["dark"])
+        # 界面字体升级：本机有 MiSans / HarmonyOS Sans 就替换默认的微软雅黑
+        _resolve_ui_font(self.root)
         self._apply_theme()
+        # Windows 系统标题栏跟随主题（暗色下不再是刺眼的白条）
+        self._apply_dark_titlebar()
 
         # 窗口关闭时保存配置
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1379,6 +1841,8 @@ class SyaApp:
 
         # 运行标志：用于中断爬虫
         self.crawl_running = False
+        # 爬取期间把实时日志同步镜像到「爬取进度与统计」卡片
+        self._crawl_live = False
 
         # 小说爬取运行标志
         self.book_running = False
@@ -1405,6 +1869,13 @@ class SyaApp:
         self._safe_page_lock = threading.Lock()
         self._safe_page_threshold = 15  # 连续15次safe页才认为被严重限流
 
+        # [FIX 2026-12-04] 网络熔断：连续多次请求异常（SSL/连接失败）说明
+        # 目标站点从当前网络不可达（代理掉线/节点失效/DNS污染），
+        # 继续跑只会白扫几万帖并制造无效统计。连续 N 次失败自动停止。
+        self._net_fail_count = 0
+        self._net_fail_lock = threading.Lock()
+        self._net_fail_threshold = 20  # 连续20次网络异常触发熔断
+
         # 爬取进度追踪（线程安全）
         self._crawl_processed = 0  # 已处理帖子数
         self._crawl_total = 0  # 总帖子数
@@ -1430,6 +1901,7 @@ class SyaApp:
         self._check_115_count = 0
 
         self._hydrate_ui()
+        self._bind_autosave()   # [FIX 2026-12-04] 输入框失焦即存 + 60s 定时兜底
         self._poll_log()
         self._poll_progress()
 
@@ -1465,18 +1937,18 @@ class SyaApp:
 
         # ---- 按钮：默认(次) / Accent(主) / Danger(危险) / Ghost(轻) ----
         style.configure("TButton", background=c["button_bg"], foreground=c["button_fg"],
-                        bordercolor=c["border"], relief="flat", padding=(10, 5))
+                        bordercolor=c["border"], relief="flat", padding=_px((10, 5)))
         style.map("TButton",
                   background=[("pressed", c["border"]), ("active", c["hover"])],
                   foreground=[("disabled", c["muted"])],
                   bordercolor=[("active", c["accent"])])
 
-        style.configure("Accent.TButton", background=c["accent"], foreground="#FFFFFF",
-                        bordercolor=c["accent"], relief="flat", padding=(12, 5),
-                        font=(UI_FONT, UI_FONT_SIZE, "bold"))
+        style.configure("Accent.TButton", background=c["accent"], foreground=c["accent_fg"],
+                        bordercolor=c["accent"], relief="flat", padding=_px((12, 5)),
+                        font=(UI_FONT, UI_FONT_SIZE, "normal"))
         style.map("Accent.TButton",
                   background=[("disabled", c["border"]), ("pressed", c["accent"]),
-                              ("active", c["accent"])],
+                              ("active", c["accent_hover"])],
                   foreground=[("disabled", c["muted"])])
 
         style.configure("Danger.TButton", background=c["button_bg"], foreground=c["danger"],
@@ -1486,7 +1958,7 @@ class SyaApp:
                   foreground=[("active", "#FFFFFF"), ("disabled", c["muted"])])
 
         style.configure("Ghost.TButton", background=c["frame_bg"], foreground=c["muted"],
-                        bordercolor=c["border"], relief="flat", padding=(8, 4))
+                        bordercolor=c["border"], relief="flat", padding=_px((8, 4)))
         style.map("Ghost.TButton",
                   background=[("active", c["hover"])],
                   foreground=[("active", c["fg"])])
@@ -1494,11 +1966,11 @@ class SyaApp:
         # ---- 输入控件 ----
         style.configure("TEntry", fieldbackground=c["entry_bg"], foreground=c["entry_fg"],
                         bordercolor=c["border"], insertcolor=c["fg"],
-                        padding=(6, 4), relief="flat")
+                        padding=_px((6, 4)), relief="flat")
         style.map("TEntry", bordercolor=[("focus", c["accent"])])
         style.configure("TCombobox", fieldbackground=c["entry_bg"], background=c["button_bg"],
                         foreground=c["entry_fg"], bordercolor=c["border"],
-                        arrowcolor=c["fg"], padding=(6, 3), relief="flat")
+                        arrowcolor=c["fg"], padding=_px((6, 3)), relief="flat")
         style.map("TCombobox",
                   fieldbackground=[("readonly", c["entry_bg"])],
                   bordercolor=[("focus", c["accent"])])
@@ -1512,19 +1984,19 @@ class SyaApp:
         # ---- 表格（之前完全没配，是"土"的主因）----
         style.configure("Treeview",
                         background=c["frame_bg"], fieldbackground=c["frame_bg"],
-                        foreground=c["fg"], rowheight=26, borderwidth=0,
+                        foreground=c["fg"], rowheight=_px(26), borderwidth=0,
                         font=(UI_FONT, UI_FONT_SIZE))
         style.map("Treeview",
                   background=[("selected", c["accent"])],
-                  foreground=[("selected", "#FFFFFF")])
+                  foreground=[("selected", c["accent_fg"])])
         style.configure("Treeview.Heading",
                         background=c["heading_bg"], foreground=c["heading_fg"],
-                        relief="flat", borderwidth=0, padding=(8, 6),
+                        relief="flat", borderwidth=0, padding=_px((8, 6)),
                         font=(UI_FONT, UI_FONT_SIZE, "bold"))
         style.map("Treeview.Heading", background=[("active", c["hover"])])
 
         style.configure("TCheckbutton", background=c["frame_bg"], foreground=c["fg"],
-                        indicatorcolor=c["entry_bg"], padding=(2, 3))
+                        indicatorcolor=c["entry_bg"], padding=_px((2, 3)))
         style.map("TCheckbutton",
                   background=[("active", c["frame_bg"])],
                   indicatorcolor=[("selected", c["accent"])])
@@ -1533,17 +2005,21 @@ class SyaApp:
 
         # ---- 进度条 / 滚动条 ----
         style.configure("TProgressbar", troughcolor=c["entry_bg"], background=c["accent"],
-                        bordercolor=c["entry_bg"], thickness=8)
+                        bordercolor=c["entry_bg"], thickness=_px(8))
         for orient in ("Vertical", "Horizontal"):
             style.configure("{}.TScrollbar".format(orient),
                             background=c["button_bg"], troughcolor=c["text_bg"],
                             bordercolor=c["text_bg"], arrowcolor=c["muted"],
                             lightcolor=c["button_bg"], darkcolor=c["button_bg"],
-                            relief="flat", width=10, arrowsize=10)
+                            relief="flat", width=_px(10), arrowsize=_px(10))
             style.map("{}.TScrollbar".format(orient),
                       background=[("active", c["hover"])])
 
         self.root.configure(bg=c["bg"])
+        # 构件初始配色引用更新 + 已创建的卡片重绘
+        global _THEME_REF
+        _THEME_REF = c
+        _Card.restyle(c)
         # 导航与页面卡片由自定义控件绘制，切换主题时同步重绘
         if hasattr(self, "nav"):
             self.nav.apply_colors(c)
@@ -1556,8 +2032,9 @@ class SyaApp:
             self.current_theme = "dark"
         else:
             self.current_theme = "light"
-        self.theme_colors = THEMES.get(self.current_theme, THEMES["light"])
+        self.theme_colors = THEMES.get(self.current_theme, THEMES["dark"])
         self._apply_theme()
+        self._apply_dark_titlebar()
 
         # 更新所有经典 tk 控件（Text / Scrollbar）
         c = self.theme_colors
@@ -1578,11 +2055,32 @@ class SyaApp:
                                         font=(MONO_FONT, 10, "bold"))
 
         self._log("[主题] 切换为{}主题".format("暗色" if self.current_theme == "dark" else "亮色"))
+        self._save_config_now("切换主题")
 
         # 更新主题按钮文字（不用 emoji：Tk 8.6 上会显示成方块）
         if hasattr(self, "btn_theme"):
             self.btn_theme.configure(
                 text="◐ 暗色主题" if self.current_theme == "light" else "◑ 亮色主题")
+
+    # --------------------------------------------------------
+    #  Windows 深色标题栏（DWM API，Win10 1809+ / Win11）
+    # --------------------------------------------------------
+    def _apply_dark_titlebar(self):
+        """让系统标题栏跟随应用主题：暗色主题下不再是突兀的白条。
+        失败静默降级（老系统 / 非 Windows 不影响使用）。"""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            # DWMWA_USE_IMMERSIVE_DARK_MODE：新版本=20，老构建=19，逐个试
+            val = ctypes.c_int(1 if self.current_theme == "dark" else 0)
+            for attr in (20, 19):
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                        hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                    break
+        except Exception:
+            pass
 
     # --------------------------------------------------------
     #  控件遍历（供统一套用配色/样式）
@@ -1639,7 +2137,7 @@ class SyaApp:
                 try:
                     w.configure(bg=c["text_bg"], fg=c["text_fg"],
                                 insertbackground=c["text_fg"],
-                                selectbackground=c["accent"], selectforeground="#FFFFFF",
+                                selectbackground=c["accent"], selectforeground=c["accent_fg"],
                                 relief=tk.FLAT, borderwidth=0,
                                 highlightthickness=1,
                                 highlightbackground=c["border"],
@@ -1685,7 +2183,7 @@ class SyaApp:
     }
     _BTN_DANGER_HINTS = ("删除", "清理", "去重", "移除", "停止")
     _BTN_PRIMARY_HINTS = ("开始", "爬取", "生成磁力", "执行", "预览", "方案", "一键整理",
-                          "高分收集", "刷新115", "评分", "播放", "搬运", "全部白名单",
+                          "高分收集", "刷新115", "评分", "播放", "全部白名单",
                           "全站", "更新小说")
 
     def _style_for_button(self, text):
@@ -1799,13 +2297,14 @@ class SyaApp:
     def _default_geometry(self):
         """默认窗口尺寸：按屏幕可用尺寸取，避免小屏被裁或大屏太窄"""
         try:
-            sw = self.root.winfo_screenwidth()
-            sh = self.root.winfo_screenheight()
+            # DPI 感知后 winfo_screen* 返回物理像素，先还原成 96DPI 逻辑值再算
+            sw = self.root.winfo_screenwidth() / UI_SCALE
+            sh = self.root.winfo_screenheight() / UI_SCALE
         except Exception:
-            return "1280x820"
+            return _geom(1280, 820)
         w = max(1040, min(1440, sw - 220))
-        h = max(660, min(920, sh - 180))
-        return "{}x{}".format(w, h)
+        h = max(780, min(920, sh - 180))
+        return _geom(w, h)
 
     def _new_page(self):
         """创建一个页面卡片（tk.Frame 便于设置 1px 描边，外观由 _PageHost 统一配置）"""
@@ -1834,7 +2333,6 @@ class SyaApp:
         self._right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         self.nb = _PageHost(self._right, self.theme_colors, self.nav)
-        self.nb.pack(fill=tk.BOTH, expand=True)
 
         # 构建顺序 === 导航分组顺序（抓取 / 媒体 / 数据）
         self._build_crawl_tab()
@@ -1849,12 +2347,17 @@ class SyaApp:
         self._build_file_tab()
 
         # ---- 底部日志区（可折叠，不再挤占半屏）----
-        log_frame = ttk.LabelFrame(self._right, text="运行日志", padding=(8, 2, 8, 6))
-        log_frame.pack(fill=tk.X, padx=PAGE_PAD, pady=(0, 8))
+        # 先贴底 pack 锁定空间：若让 expand 的页面区先 pack，日志框会被压成 0 高
+        # （表现为爬取时看不到实时日志）。[FIX 2026-11-09]
+        log_frame = ttk.LabelFrame(self._right, text="运行日志", padding=_px((8, 2, 8, 6)))
+        log_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=PAGE_PAD, pady=(0, 8))
 
         self._log_body = ttk.Frame(log_frame)
         self._log_body.pack(fill=tk.X)
-        self.log_text = scrolledtext.ScrolledText(self._log_body, height=7, state=tk.DISABLED,
+        # 常驻可见：这里是全站实时日志的唯一出口。改版后 _PageHost 会把页面
+        # 自然高度向上传播，日志区若默认折叠或后 pack，爬取时就"看不到日志"。
+        # 折叠按钮仍保留，用户可自行收起。[FIX 2026-11-09]
+        self.log_text = scrolledtext.ScrolledText(self._log_body, height=3, state=tk.DISABLED,
                                                    font=(MONO_FONT, 9), relief=tk.FLAT,
                                                    borderwidth=0)
         self.log_text.pack(fill=tk.BOTH, expand=True)
@@ -1868,6 +2371,9 @@ class SyaApp:
         self._btn_log_toggle.pack(side=tk.RIGHT)
         ttk.Button(log_bar, text="清空日志", style="Ghost.TButton",
                    command=self._clear_log).pack(side=tk.RIGHT, padx=(0, 4))
+
+        # 页面区最后 pack，占据日志区与状态栏之外的全部剩余空间
+        self.nb.pack(fill=tk.BOTH, expand=True)
 
         # ---- 状态栏 ----
         self._build_statusbar()
@@ -1892,7 +2398,7 @@ class SyaApp:
     # --------------------------------------------------------
     def _build_statusbar(self):
         """构建底部状态栏"""
-        bar = ttk.Frame(self.root, relief=tk.FLAT, padding=(0, 4))
+        bar = ttk.Frame(self.root, relief=tk.FLAT, padding=_px((0, 4)))
         bar.pack(side=tk.BOTTOM, fill=tk.X, padx=0, pady=0)
 
         self._sb_video = tk.StringVar(value="当前: 无")
@@ -1981,106 +2487,79 @@ class SyaApp:
         tab = self._new_page()
         self.nb.add(tab, text="论坛爬取")
 
-        row = ttk.Frame(tab)
-        row.pack(fill=tk.X, padx=10, pady=6)
+        # ---- 卡片：普通爬取 ----
+        card = _Card(tab, "普通爬取", sub="按帖号范围串行抓取，识别码制与磁力后写入 av 表")
+        card.pack(fill=tk.X, padx=10, pady=(2, PAD_SECTION))
 
-        ttk.Label(row, text="起始帖号:").pack(side=tk.LEFT)
-        self.crawl_begin = ttk.Entry(row, width=12)
-        self.crawl_begin.insert(0, self.config.get("crawl_begin", "3369770"))
-        self.crawl_begin.pack(side=tk.LEFT, padx=(2, 10))
-
-        ttk.Label(row, text="结束帖号:").pack(side=tk.LEFT)
-        self.crawl_end = ttk.Entry(row, width=12)
-        self.crawl_end.insert(0, self.config.get("crawl_end", "3380551"))
-        self.crawl_end.pack(side=tk.LEFT, padx=(2, 10))
-
-        ttk.Label(row, text="线程数:").pack(side=tk.LEFT)
-        self.crawl_threads = ttk.Entry(row, width=5)
-        self.crawl_threads.insert(0, self.config.get("crawl_threads", "10"))
-        self.crawl_threads.pack(side=tk.LEFT, padx=(2, 10))
+        form = card.form()
+        self.crawl_begin = form.entry(
+            "起始帖号", 12, value=self.config.get("crawl_begin", "3369770"))
+        self.crawl_end = form.entry(
+            "结束帖号", 12, value=self.config.get("crawl_end", "3380551"))
+        self.crawl_threads = form.entry(
+            "线程数", 5, value=self.config.get("crawl_threads", "10"))
 
         # 无码爬取开关（默认不勾选=不爬取无码）
         self.crawl_allow_uc = tk.BooleanVar(value=self.config.get("crawl_allow_uc", False))
-        ttk.Checkbutton(row, text="爬取无码", variable=self.crawl_allow_uc).pack(side=tk.LEFT, padx=(2, 10))
+        form.check("爬取无码", self.crawl_allow_uc)
 
-        row_url = ttk.Frame(tab)
-        row_url.pack(fill=tk.X, padx=10, pady=2)
+        form.br()
+        self.base_url = form.entry(
+            "目标网站", 30, value=self.config.get("base_url", "plwt.kpqq4.com"))
+        form.hint("URL格式: https://域名/thread-{帖号}-1-1.html")
 
-        ttk.Label(row_url, text="目标网站:").pack(side=tk.LEFT)
-        self.base_url = ttk.Entry(row_url, width=30)
-        self.base_url.insert(0, self.config.get("base_url", "plwt.kpqq4.com"))
-        self.base_url.pack(side=tk.LEFT, padx=2)
-        ttk.Label(row_url, text="(URL格式: https://域名/thread-{帖号}-1-1.html)", foreground="gray").pack(side=tk.LEFT, padx=4)
+        form.br()
+        self.cookie_path = form.entry(
+            "Cookie文件", 46, value=self.config.get(
+                "cookie_path", "F:/workbuddy/视频下载器_tengxun/10dd.7qxz7.net_cookies.txt"))
+        form.button("选择Cookie文件...", self._browse_cookie)
 
-        row2 = ttk.Frame(tab)
-        row2.pack(fill=tk.X, padx=10, pady=2)
+        bar = card.btnbar()
+        self.btn_crawl_start = bar.primary("开始爬取", self._start_crawl)
+        self.btn_crawl_stop = bar.add("停止", self._stop_crawl)
+        self.btn_crawl_stop.configure(state=tk.DISABLED)
+        bar.sep()
+        bar.ghost("爬100页", lambda: self._quick_crawl(100))
+        bar.ghost("爬500页", lambda: self._quick_crawl(500))
+        bar.ghost("爬1000页", lambda: self._quick_crawl(1000))
+        bar.label("自定义:")
+        self.crawl_custom_pages = bar.entry(6)
+        bar.add("爬取", self._custom_crawl)
 
-        ttk.Label(row2, text="Cookie文件:").pack(side=tk.LEFT)
-        self.cookie_path = ttk.Entry(row2, width=46)
-        self.cookie_path.insert(0, self.config.get("cookie_path", "F:/workbuddy/视频下载器_tengxun/10dd.7qxz7.net_cookies.txt"))
-        self.cookie_path.pack(side=tk.LEFT, padx=2)
-        ttk.Button(row2, text="选择Cookie文件...", command=self._browse_cookie).pack(side=tk.LEFT, padx=4)
+        # ---- 卡片：离线爬取（独立帖号，与普通爬取分开记录进度）----
+        card_off = _Card(tab, "离线爬取", sub="整帖保存 HTML 镜像，可脱机浏览")
+        card_off.pack(fill=tk.X, padx=10, pady=(0, PAD_SECTION))
 
-        row3 = ttk.Frame(tab)
-        row3.pack(fill=tk.X, padx=10, pady=(6, 2))
+        form_off = card_off.form()
+        self.offline_crawl_begin = form_off.entry(
+            "起始帖号", 12, value=self.config.get("offline_crawl_begin", "3369770"))
+        self.offline_crawl_end = form_off.entry(
+            "结束帖号", 12, value=self.config.get("offline_crawl_end", "3380551"))
+        self.offline_concurrent = form_off.combo(
+            "并发页数", 4, ["1", "2", "3", "4"],
+            self.config.get("offline_concurrent", "1"))
+        form_off.hint("独立帖号，不影响普通爬取")
 
-        self.btn_crawl_start = ttk.Button(row3, text="开始爬取", command=self._start_crawl)
-        self.btn_crawl_start.pack(side=tk.LEFT, padx=4)
+        bar_off = card_off.btnbar()
+        self.btn_offline_crawl = bar_off.primary("离线爬取", self._start_offline_crawl)
 
-        self.btn_crawl_stop = ttk.Button(row3, text="停止", command=self._stop_crawl, state=tk.DISABLED)
-        self.btn_crawl_stop.pack(side=tk.LEFT, padx=4)
+        # ---- 卡片：进度与统计 ----
+        res_card = _Card(tab, "爬取进度与统计", sub="实时进度与本次结果")
+        # side=BOTTOM + before 插到 pack 队列最前：窗口高度不足时 Tk 会优先
+        # 压缩最后 pack 的 expand slave，这里让统计卡先拿到空间，
+        # 避免被压到只剩标题栏（实时日志与统计报告都看不见）。视觉仍在最下方。
+        res_card.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=True, padx=10, before=card)
 
-        ttk.Separator(row3, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6)
-        ttk.Button(row3, text="爬100页", command=lambda: self._quick_crawl(100)).pack(side=tk.LEFT, padx=3)
-        ttk.Button(row3, text="爬500页", command=lambda: self._quick_crawl(500)).pack(side=tk.LEFT, padx=3)
-        ttk.Button(row3, text="爬1000页", command=lambda: self._quick_crawl(1000)).pack(side=tk.LEFT, padx=3)
-        ttk.Label(row3, text="自定义:").pack(side=tk.LEFT, padx=(8, 0))
-        self.crawl_custom_pages = ttk.Entry(row3, width=6)
-        self.crawl_custom_pages.pack(side=tk.LEFT, padx=2)
-        ttk.Button(row3, text="爬取", command=self._custom_crawl).pack(side=tk.LEFT, padx=2)
-
-        # ── 离线爬取独立帖号（与普通爬取分开记录进度，互不干扰）──
-        row_offline_id = ttk.Frame(tab)
-        row_offline_id.pack(fill=tk.X, padx=10, pady=(6, 2))
-
-        self.btn_offline_crawl = ttk.Button(row_offline_id, text="离线爬取",
-                                            command=self._start_offline_crawl)
-        self.btn_offline_crawl.pack(side=tk.LEFT, padx=(4, 12))
-
-        ttk.Label(row_offline_id, text="起始帖号:").pack(side=tk.LEFT)
-        self.offline_crawl_begin = ttk.Entry(row_offline_id, width=12)
-        self.offline_crawl_begin.insert(0, self.config.get("offline_crawl_begin", "3369770"))
-        self.offline_crawl_begin.pack(side=tk.LEFT, padx=(2, 10))
-        ttk.Label(row_offline_id, text="结束帖号:").pack(side=tk.LEFT)
-        self.offline_crawl_end = ttk.Entry(row_offline_id, width=12)
-        self.offline_crawl_end.insert(0, self.config.get("offline_crawl_end", "3380551"))
-        self.offline_crawl_end.pack(side=tk.LEFT, padx=(2, 10))
-
-        ttk.Label(row_offline_id, text="并发页数:").pack(side=tk.LEFT)
-        self.offline_concurrent = ttk.Combobox(row_offline_id, width=4,
-                                               values=["1", "2", "3", "4"], state="readonly")
-        self.offline_concurrent.set(self.config.get("offline_concurrent", "1"))
-        self.offline_concurrent.pack(side=tk.LEFT, padx=(2, 10))
-
-        ttk.Label(row_offline_id, text="独立帖号，不影响普通爬取",
-                  style="Hint.TLabel").pack(side=tk.LEFT, padx=4)
-
-        # 爬取进度条（独立一行，避免被按钮挤出可视区域）
-        row3b = ttk.Frame(tab)
-        row3b.pack(fill=tk.X, padx=10, pady=(0, 6))
-
+        prog = res_card.footer()
         self.crawl_status = tk.StringVar(value="就绪")
-        ttk.Label(row3b, textvariable=self.crawl_status).pack(side=tk.LEFT, padx=(0, 4))
-        self.crawl_progress = ttk.Progressbar(row3b, length=250, mode="determinate")
-        self.crawl_progress.pack(side=tk.LEFT, padx=4)
+        ttk.Label(prog, textvariable=self.crawl_status).pack(side=tk.LEFT)
+        self.crawl_progress = ttk.Progressbar(prog, length=_px(250), mode="determinate")
+        self.crawl_progress.pack(side=tk.LEFT, padx=8)
         self.crawl_progress_label = tk.StringVar(value="")
-        ttk.Label(row3b, textvariable=self.crawl_progress_label).pack(side=tk.LEFT, padx=4)
+        ttk.Label(prog, textvariable=self.crawl_progress_label).pack(side=tk.LEFT)
 
-        # 爬取结果区
-        res_frame = ttk.LabelFrame(tab, text="爬取统计")
-        res_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
-
-        self.crawl_result = scrolledtext.ScrolledText(res_frame, height=12, font=("Consolas", 9))
+        self.crawl_result = scrolledtext.ScrolledText(
+            res_card.body, height=3, font=(MONO_FONT, 9))
         self.crawl_result.pack(fill=tk.BOTH, expand=True)
 
     def _browse_cookie(self):
@@ -2134,6 +2613,10 @@ class SyaApp:
             messagebox.showerror("输入错误", "起始帖号必须小于结束帖号")
             return
 
+        # [FIX 2026-12-04] 参数校验通过即落盘：快捷爬取推进的帖号、
+        # 手改的结束帖号立刻写入配置，不再等正常关窗
+        self._save_config_now("开始爬取")
+
         self.crawl_running = True
         self.crawl_stats = {"new": 0, "exist": 0, "non_cn": 0, "no_magnet": 0, "fail": 0, "other": 0, "uc_skip": 0}
         self._cookie_invalid_count = 0
@@ -2146,9 +2629,12 @@ class SyaApp:
         self.crawl_progress_label.set("0/{}".format(self._crawl_total))
 
         # 清空统计区域
+        self._crawl_live = True
         self.crawl_result.config(state=tk.NORMAL)
         self.crawl_result.delete(1.0, tk.END)
-        self.crawl_result.insert(tk.END, "爬取中，请等待完成...\n")
+        self.crawl_result.insert(tk.END,
+            "爬取中…  逐帖实时日志同步显示于本区\n"
+            "完整历史见下方「运行日志」区；结束后本区显示统计报告\n")
         self.crawl_result.config(state=tk.DISABLED)
 
         t = threading.Thread(target=self._crawl_worker, args=(begin, end, threads), daemon=True)
@@ -2167,6 +2653,8 @@ class SyaApp:
             self._cookie_invalid_count = 0
         with self._safe_page_lock:
             self._safe_page_count = 0
+        with self._net_fail_lock:
+            self._net_fail_count = 0
         self._log("开始爬取：{} - {}，共 {} 个帖子，线程数：{}".format(begin, end, total, thread_num))
         try:
             cookie = parse_cookie_file(self.cookie_path.get())
@@ -2251,7 +2739,11 @@ class SyaApp:
 
             # 输出统计
             self._log("=" * 50)
-            if cookie_invalid:
+            if self._crawl_stop_reason == "network_dead":
+                self._log("[网络熔断] 爬取因连续 {} 次请求失败而终止！".format(self._net_fail_threshold))
+                self._log("[网络熔断] 目标站点当前不可达，请检查：代理是否开启/节点是否可用/站点是否换域名")
+                self._log("[网络熔断] 失败的帖子未标记为已爬取，网络恢复后重跑即可续爬")
+            elif cookie_invalid:
                 self._log("[Cookie失效] 爬取因Cookie失效而终止！")
                 self._log("[Cookie失效] 请更新Cookie文件后重新爬取")
             elif not self.crawl_running:
@@ -2493,6 +2985,8 @@ class SyaApp:
                 reason = getattr(self, '_crawl_stop_reason', '')
                 if reason == "cookie_invalid":
                     self._log("[{}] Cookie失效，停止爬取".format(thread_id))
+                elif reason == "network_dead":
+                    self._log("[{}] 网络熔断，停止爬取".format(thread_id))
                 else:
                     self._log("[{}] 爬取被用户中断".format(thread_id))
                 return
@@ -2519,8 +3013,26 @@ class SyaApp:
             except Exception as e:
                 self._log("[{}] [FAIL] 请求失败 | {} | 错误: {}".format(thread_id, next_url, e))
                 self.crawl_stats["fail"] += 1
-                _record_crawled(post_id, "fail", str(e))
+                # [FIX 2026-12-04] 网络熔断：连续 N 次请求异常（多为代理失效/
+                # DNS污染/站点被封）自动停止，避免白扫整个区间。
+                with self._net_fail_lock:
+                    self._net_fail_count += 1
+                    net_dead = self._net_fail_count >= self._net_fail_threshold
+                if net_dead:
+                    self.crawl_running = False
+                    self._crawl_stop_reason = "network_dead"
+                    self._log("[{}] [熔断] 连续 {} 次请求失败，目标站点不可达（检查代理/节点/域名），自动停止爬取".format(
+                        thread_id, self._net_fail_threshold))
+                    return
+                # [FIX 2026-12-04] 失败的帖子不写入 crawled.json：
+                # 跳过逻辑只看 post_id 是否存在（不区分 status），写入会导致
+                # 该帖子下次被误判"已爬取"而永久漏掉。网络恢复后应重试。
                 continue
+            else:
+                # [FIX 2026-12-04] 任何成功返回内容的响应（含删帖/过短/登录页）
+                # 都证明传输层可达，清零网络失败计数。页面级异常另有计数器。
+                with self._net_fail_lock:
+                    self._net_fail_count = 0
 
             # 检查页面是否有效（使用精确分类器区分不同异常类型）
             # 核心原则：只有 safe 反爬验证页才算真正的 Cookie 失效需要停止！
@@ -2555,6 +3067,7 @@ class SyaApp:
 
             # 2. 提取磁力链接
             # 页面有效（到达此步说明通过 _classify_page_type 检查，非异常页面），重置Cookie失效计数和safe页计数
+            # 网络失败计数已在请求成功处清零（见 get_url_txt 的 else 分支）
             with self._cookie_invalid_lock:
                 self._cookie_invalid_count = 0
             with self._safe_page_lock:
@@ -2967,6 +3480,7 @@ class SyaApp:
         self.crawl_progress_label.set("{}/{} ({}%)".format(done, total, pct))
 
     def _crawl_done(self):
+        self._crawl_live = False   # 停止实时日志镜像，避免冲掉统计报告
         self.btn_crawl_start.config(state=tk.NORMAL)
         self.btn_offline_crawl.config(state=tk.NORMAL)
         self.btn_crawl_stop.config(state=tk.DISABLED)
@@ -3097,6 +3611,9 @@ class SyaApp:
             offline_concurrent = 1
         offline_concurrent = max(1, min(offline_concurrent, 4))
 
+        # [FIX 2026-12-04] 离线爬取参数同样即时落盘
+        self._save_config_now("开始离线爬取")
+
         self.crawl_running = True
         self._crawl_stop_reason = ""
         self._crawl_verify_post_id = begin
@@ -3112,9 +3629,12 @@ class SyaApp:
         self.crawl_progress["value"] = 0
         self.crawl_progress_label.set("0/{}".format(self._crawl_total))
 
+        self._crawl_live = True
         self.crawl_result.config(state=tk.NORMAL)
         self.crawl_result.delete(1.0, tk.END)
-        self.crawl_result.insert(tk.END, "离线爬取中，请等待完成...\n")
+        self.crawl_result.insert(tk.END,
+            "离线爬取中…  逐帖实时日志同步显示于本区\n"
+            "完整历史见下方「运行日志」区；结束后本区显示统计报告\n")
         self.crawl_result.config(state=tk.DISABLED)
 
         t = threading.Thread(
@@ -3174,6 +3694,10 @@ class SyaApp:
         os.makedirs(self._OFFLINE_RES, exist_ok=True)
         os.makedirs(self._OFFLINE_SRC_ROOT, exist_ok=True)
 
+        # [FIX 2026-12-04] 重置网络熔断计数
+        with self._net_fail_lock:
+            self._net_fail_count = 0
+
         # 构建待处理帖子列表（跳过已保存的）
         all_ids = list(range(begin, end))
         pending_ids = [pid for pid in all_ids if str(pid) not in downloaded or downloaded[str(pid)].get("status") != "saved"]
@@ -3196,6 +3720,10 @@ class SyaApp:
 
             if self._crawl_stop_reason == "cookie_invalid":
                 self._log("[离线] Cookie失效，终止爬取")
+                break
+
+            if self._crawl_stop_reason == "network_dead":
+                self._log("[离线] 网络熔断，终止爬取")
                 break
 
             # 使用 ThreadPoolExecutor 并发处理当前批次
@@ -3259,7 +3787,10 @@ class SyaApp:
 
         # 输出统计
         self._log("=" * 50)
-        if self._crawl_stop_reason == "cookie_invalid":
+        if self._crawl_stop_reason == "network_dead":
+            self._log("[离线][网络熔断] 连续 {} 次请求失败，目标站点不可达！".format(self._net_fail_threshold))
+            self._log("[离线][网络熔断] 请检查代理/节点/域名后重跑，失败的帖子未标记已保存，会自动续爬")
+        elif self._crawl_stop_reason == "cookie_invalid":
             self._log("[离线] Cookie失效，爬取终止！")
         elif not self.crawl_running:
             self._log("[离线] 用户手动停止")
@@ -3290,9 +3821,20 @@ class SyaApp:
         except Exception as e:
             self._log("[离线][{}] post={} 请求失败: {}".format(thread_id, post_id, e))
             self.crawl_stats["fail"] += 1
-            with self._offline_dl_lock:
-                downloaded[pid_str] = {"name": "", "section": "", "date": "", "status": "fail", "skip_reason": "request_error"}
+            # [FIX 2026-12-04] 网络熔断 + 失败不写入 _downloaded.json
+            with self._net_fail_lock:
+                self._net_fail_count += 1
+                net_dead = self._net_fail_count >= self._net_fail_threshold
+            if net_dead:
+                self.crawl_running = False
+                self._crawl_stop_reason = "network_dead"
+                self._log("[离线][{}] [熔断] 连续 {} 次请求失败，目标站点不可达（检查代理/节点/域名），自动停止".format(
+                    thread_id, self._net_fail_threshold))
             return
+        else:
+            # 任何成功响应都证明传输层可达，清零网络失败计数
+            with self._net_fail_lock:
+                self._net_fail_count = 0
 
         # 2. 检查页面有效性（使用精确分类器区分不同异常类型）
         # 核心原则：只有 safe 反爬验证页才算真正的 Cookie 失效！
@@ -3336,6 +3878,7 @@ class SyaApp:
             return
 
         # 页面有效（通过 _classify_page_type 检查），重置 Cookie 失效计数和 safe 页计数
+        # 网络失败计数已在请求成功处清零（见 get_url_txt 的 else 分支）
         with self._cookie_invalid_lock:
             self._cookie_invalid_count = 0
         with self._safe_page_lock:
@@ -3829,6 +4372,7 @@ class SyaApp:
 
     def _offline_crawl_done(self):
         """离线爬取完成回调：恢复按钮状态，写统计报告"""
+        self._crawl_live = False   # 停止实时日志镜像，避免冲掉统计报告
         self.btn_crawl_start.config(state=tk.NORMAL)
         self.btn_offline_crawl.config(state=tk.NORMAL)
         self.btn_crawl_stop.config(state=tk.DISABLED)
@@ -4306,7 +4850,7 @@ function doSearch() {{
         self.nb.add(tab, text="播放视频")
 
         # 左侧控制面板
-        left = ttk.Frame(tab, width=240)
+        left = ttk.Frame(tab, width=_px(240))
         left.pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=6)
         left.pack_propagate(False)
 
@@ -5361,14 +5905,16 @@ function doSearch() {{
         try:
             # 批量操作：复用同一连接，减少锁竞争
             con = get_db_conn(timeout=30)
-            self._check_115_recursive(path, con)
+            self._log("构建番号归一化索引...")
+            norm_index = _build_norm_fanhao_index(con)
+            self._check_115_recursive(path, con, norm_index)
             con.commit()
             con.close()
             self._log("115文件扫描完成")
         except Exception as e:
             self._log("扫描失败：{}".format(e))
 
-    def _check_115_recursive(self, path, con):
+    def _check_115_recursive(self, path, con, norm_index=None):
         try:
             file_list = os.listdir(path)
         except PermissionError:
@@ -5378,19 +5924,21 @@ function doSearch() {{
             if file in WHITE_LIST:
                 continue
             if os.path.isdir(path + "/" + file):
-                self._check_115_recursive(path + file + "/", con)
+                self._check_115_recursive(path + file + "/", con, norm_index)
                 continue
             if "-UC" in file:
                 continue
             ret = extract_fanhao_candidates(file)
             if not ret:
                 continue
+            hit_names = []
             for temp_ret in ret:
                 try:
                     cur = con.cursor()
                     cur.execute("SELECT {} FROM av WHERE designation = ?".format(AV_COLUMNS), (temp_ret,))
                     rec = cur.fetchone()
                     while rec is not None:
+                        hit_names.append(rec[IDX_NUMBERS_NAME])
                         cur2 = con.cursor()
                         s, v = _append_auto_fields("UPDATE av SET exist_in_115 = ? WHERE numbers_name = ?", (1, rec[IDX_NUMBERS_NAME]), action="检测115")
                         cur2.execute(s, v)
@@ -5406,6 +5954,24 @@ function doSearch() {{
                         self._log("[115扫描] 已处理 {} 个文件，已提交".format(self._check_115_count))
                 except Exception as e:
                     self._log("数据库错误：{}".format(e))
+            # [FIX 2026-11-21] 归一化兜底匹配：精确等值查询未命中时，
+            # 用文件名主体/候选番号的归一化形式查内存索引，消除分隔符
+            # 差异（连字符vs空格、下划线截断）导致的漏关联。
+            if not hit_names and norm_index:
+                for nkey in _fanhao_subject_keys(file, ret):
+                    names = norm_index.get(nkey)
+                    if not names:
+                        continue
+                    for nn in names:
+                        cur2 = con.cursor()
+                        s, v = _append_auto_fields("UPDATE av SET exist_in_115 = ? WHERE numbers_name = ?", (1, nn), action="检测115")
+                        cur2.execute(s, v)
+                        s, v = _append_auto_fields("UPDATE av SET local_path = ? WHERE numbers_name = ?", (path + file, nn), action="检测115")
+                        cur2.execute(s, v)
+                        cur2.close()
+                        hit_names.append(nn)
+                    self._log("[115扫描] 归一化匹配：{} -> {}".format(file, ", ".join(names)))
+                    break
 
     def _run_check_designation(self):
         self._log("开始校验番号格式...")
@@ -5974,79 +6540,61 @@ function doSearch() {{
         tab = self._new_page()
         self.nb.add(tab, text="文件整理")
 
-        row1 = ttk.Frame(tab)
-        row1.pack(fill=tk.X, padx=10, pady=6)
+        # ---- 卡片：操作路径（清理 / 搬运共用源目录）----
+        pcard = _Card(tab, "操作路径", sub="清理与搬运共用的源目录")
+        pcard.pack(fill=tk.X, padx=10, pady=(2, PAD_SECTION))
 
-        ttk.Label(row1, text="操作路径:").pack(side=tk.LEFT)
-        self.file_path = ttk.Entry(row1, width=50)
-        self.file_path.insert(0, self.config.get("file_path", "Z:/115open/云下载/"))
-        self.file_path.pack(side=tk.LEFT, padx=4)
-        ttk.Button(row1, text="浏览...", command=self._browse_file_path).pack(side=tk.LEFT, padx=2)
+        pform = pcard.form()
+        self.file_path = pform.entry(
+            "操作路径", 52, value=self.config.get("file_path", "Z:/115open/云下载/"))
+        pform.button("浏览...", self._browse_file_path)
 
-        # ---- 分组1：清理 ----
-        grp_clean = ttk.LabelFrame(tab, text="清理", padding=(10, 6, 10, 8))
-        grp_clean.pack(fill=tk.X, padx=10, pady=(6, 0))
+        # ---- 卡片：清理 ----
+        ccard = _Card(tab, "清理", sub="按规则删除文件与文件夹（危险操作集中在右侧）")
+        ccard.pack(fill=tk.X, padx=10, pady=(0, PAD_SECTION))
 
-        r = ttk.Frame(grp_clean)
-        r.pack(fill=tk.X)
-        ttk.Button(r, text="删除垃圾文件", command=lambda: self._run_file_task("garbage")).pack(side=tk.LEFT)
-        ttk.Button(r, text="删除空文件夹", command=lambda: self._run_file_task("empty")).pack(side=tk.LEFT, padx=(8, 0))
-        ttk.Button(r, text="删除黑名单演员视频", command=lambda: self._run_file_task("black")).pack(side=tk.LEFT, padx=(8, 0))
+        cform = ccard.form()
+        self.small_file_mb = cform.entry(
+            "小文件阈值(MB)", 6, value=self.config.get("small_file_mb", "50"))
+        self.low_grade_val = cform.entry(
+            "低分阈值", 6, value=self.config.get("low_grade_val", "50"))
+        self.keyword_val = cform.entry("关键词", 14)
 
-        r = ttk.Frame(grp_clean)
-        r.pack(fill=tk.X, pady=(8, 0))
-        ttk.Label(r, text="小文件阈值(MB):").pack(side=tk.LEFT)
-        self.small_file_mb = ttk.Entry(r, width=6)
-        self.small_file_mb.insert(0, self.config.get("small_file_mb", "50"))
-        self.small_file_mb.pack(side=tk.LEFT, padx=(4, 6))
-        ttk.Button(r, text="删除小文件", command=lambda: self._run_file_task("small")).pack(side=tk.LEFT)
+        cbar = ccard.btnbar()
+        cbar.danger("删除垃圾文件", lambda: self._run_file_task("garbage"))
+        cbar.danger("删除空文件夹", lambda: self._run_file_task("empty"))
+        cbar.danger("删除小文件", lambda: self._run_file_task("small"))
+        cbar.danger("删除低分视频", lambda: self._run_file_task("lowgrade"))
+        cbar.danger("删除黑名单演员视频", lambda: self._run_file_task("black"))
+        cbar.danger("关键词删除", lambda: self._run_file_task("keyword"))
 
-        ttk.Label(r, text="低分阈值:").pack(side=tk.LEFT, padx=(18, 0))
-        self.low_grade_val = ttk.Entry(r, width=6)
-        self.low_grade_val.insert(0, self.config.get("low_grade_val", "50"))
-        self.low_grade_val.pack(side=tk.LEFT, padx=(4, 6))
-        ttk.Button(r, text="删除低分视频", command=lambda: self._run_file_task("lowgrade")).pack(side=tk.LEFT)
+        # ---- 卡片：搬运到目标目录 ----
+        mcard = _Card(tab, "搬运到目标目录", sub="云下载 → Hp 的整备动作")
+        mcard.pack(fill=tk.X, padx=10, pady=(0, PAD_SECTION))
 
-        ttk.Label(r, text="关键词:").pack(side=tk.LEFT, padx=(18, 0))
-        self.keyword_val = ttk.Entry(r, width=14)
-        self.keyword_val.pack(side=tk.LEFT, padx=(4, 6))
-        ttk.Button(r, text="关键词删除", command=lambda: self._run_file_task("keyword")).pack(side=tk.LEFT)
+        mform = mcard.form()
+        self.file_dst_path = mform.entry(
+            "目标路径", 46, value=self.config.get("file_dst_path", "Z:/115open/Hp/"))
 
-        # ---- 分组2：搬运 ----
-        grp_move = ttk.LabelFrame(tab, text="搬运到目标目录", padding=(10, 6, 10, 8))
-        grp_move.pack(fill=tk.X, padx=10, pady=(10, 0))
+        mbar = mcard.btnbar()
+        mbar.primary("一键整理流水线(云下载=>Hp)",
+                     lambda: self._run_file_task("pipeline"))
+        mbar.add("搬运视频", lambda: self._run_file_task("move"))
+        mbar.add("重命名视频", lambda: self._run_file_task("rename"))
 
-        r = ttk.Frame(grp_move)
-        r.pack(fill=tk.X)
-        ttk.Label(r, text="目标路径:").pack(side=tk.LEFT)
-        self.file_dst_path = ttk.Entry(r, width=44)
-        self.file_dst_path.insert(0, self.config.get("file_dst_path", "Z:/115open/Hp/"))
-        self.file_dst_path.pack(side=tk.LEFT, padx=(4, 6))
-        ttk.Button(r, text="搬运视频", command=lambda: self._run_file_task("move")).pack(side=tk.LEFT)
+        # ---- 卡片：高分收集 ----
+        gcard = _Card(tab, "高分收集", sub="按评分把视频集中到收藏目录（先预览后执行）")
+        gcard.pack(fill=tk.X, padx=10)
 
-        r = ttk.Frame(grp_move)
-        r.pack(fill=tk.X, pady=(8, 0))
-        ttk.Button(r, text="重命名视频", command=lambda: self._run_file_task("rename")).pack(side=tk.LEFT)
-        ttk.Button(r, text="一键整理流水线(云下载=>Hp)",
-                   command=lambda: self._run_file_task("pipeline")).pack(side=tk.LEFT, padx=(8, 0))
+        gform = gcard.form()
+        self.collect_grade = gform.entry(
+            "高分阈值", 6, value=self.config.get("collect_grade", "90"))
+        self.collect_dst_path = gform.entry(
+            "收集到", 40, value=self.config.get("collect_dst_path", ""))
+        gform.button("浏览...", self._browse_collect_path)
 
-        # ---- 分组3：高分收集 ----
-        grp_collect = ttk.LabelFrame(tab, text="高分收集", padding=(10, 6, 10, 8))
-        grp_collect.pack(fill=tk.X, padx=10, pady=(10, 0))
-
-        r = ttk.Frame(grp_collect)
-        r.pack(fill=tk.X)
-        ttk.Label(r, text="高分阈值:").pack(side=tk.LEFT)
-        self.collect_grade = ttk.Entry(r, width=6)
-        self.collect_grade.insert(0, self.config.get("collect_grade", "90"))
-        self.collect_grade.pack(side=tk.LEFT, padx=(4, 12))
-        ttk.Label(r, text="收集到:").pack(side=tk.LEFT)
-        self.collect_dst_path = ttk.Entry(r, width=40)
-        self.collect_dst_path.insert(0, self.config.get("collect_dst_path", ""))
-        self.collect_dst_path.pack(side=tk.LEFT, padx=(4, 6))
-        ttk.Button(r, text="浏览...", command=self._browse_collect_path).pack(side=tk.LEFT)
-        ttk.Button(r, text="高分收集",
-                   command=lambda: self._run_file_task("collect_preview")).pack(side=tk.LEFT, padx=(8, 0))
+        gbar = gcard.btnbar()
+        gbar.primary("高分收集", lambda: self._run_file_task("collect_preview"))
 
     def _browse_collect_path(self):
         path = filedialog.askdirectory()
@@ -6432,7 +6980,7 @@ function doSearch() {{
         """显示拍平方案预览窗口"""
         win = tk.Toplevel(self.root)
         win.title("拍平方案预览")
-        win.geometry("980x620")
+        win.geometry(_geom(980, 620))
         win.transient(self.root)
         win.grab_set()
 
@@ -6442,7 +6990,7 @@ function doSearch() {{
         )
         if top_cnt > 0:
             summary += " | 顶层已有 {} 个照片/视频保持不动".format(top_cnt)
-        ttk.Label(win, text=summary, wraplength=950, font=("Microsoft YaHei", 10)).pack(
+        ttk.Label(win, text=summary, wraplength=_px(950), font=("Microsoft YaHei", 10)).pack(
             anchor=tk.W, padx=10, pady=8
         )
 
@@ -6602,7 +7150,7 @@ function doSearch() {{
         self.rename_tree = ttk.Treeview(frame, columns=cols, show="headings")
         for c, w in zip(cols, widths):
             self.rename_tree.heading(c, text=c)
-            self.rename_tree.column(c, width=w, minwidth=60, anchor=tk.W)
+            self.rename_tree.column(c, width=_px(w), minwidth=_px(60), anchor=tk.W)
         self.rename_tree.tag_configure("wait", foreground="#666666")
         self.rename_tree.tag_configure("done", foreground="#0A8A0A")
         self.rename_tree.tag_configure("fail", foreground="#C00000")
@@ -7304,7 +7852,8 @@ function doSearch() {{
             self._log("=== 步骤5：录入115 ===")
             self._check_115_count = 0
             con = get_db_conn(timeout=30)
-            self._check_115_recursive(dst, con)
+            norm_index = _build_norm_fanhao_index(con)
+            self._check_115_recursive(dst, con, norm_index)
             con.commit()
             con.close()
             self._log("=== 步骤6：删除黑名单视频 ===")
@@ -7498,31 +8047,45 @@ function doSearch() {{
                 })
 
             # ---- 弹出预览窗口 ----
-            self.root.after(0, lambda: self._show_collect_preview(grade, dst_path, actions, rows))
+            self._post(lambda: self._show_collect_preview(grade, dst_path, actions, rows))
 
         except Exception as e:
             self._log("高分收集预览失败：{}".format(e))
 
     def _show_collect_preview(self, grade, dst_path, actions, db_rows):
-        """显示高分收集预览窗口，列出所有将执行的动作"""
+        """显示高分收集预览窗口，只列出真正会执行的动作
+
+        "跳过"类动作数量往往远大于实际动作，全部铺进列表会把有效信息淹没，
+        预览也就失去了确认价值。这里把跳过项只做数量/原因汇总，不进列表。
+        """
         win = tk.Toplevel(self.root)
         win.title("高分收集预览 (≥{}分)".format(grade))
-        win.geometry("900x600")
+        win.geometry(_geom(900, 600))
         win.transient(self.root)
         win.grab_set()
+
+        exec_actions = [a for a in actions if a["type"] != "跳过"]
+        skip_actions = [a for a in actions if a["type"] == "跳过"]
+        skip_reasons = {}
+        for a in skip_actions:
+            r = a.get("detail") or "跳过"
+            skip_reasons[r] = skip_reasons.get(r, 0) + 1
+        skip_reason_text = "、".join(
+            "{} {}".format(r, n) for r, n in sorted(skip_reasons.items(), key=lambda kv: -kv[1])
+        )
 
         # ---- 顶部摘要 ----
         summary_frame = ttk.Frame(win)
         summary_frame.pack(fill=tk.X, padx=10, pady=8)
 
-        # 按类型统计
+        # 按类型统计（跳过不计入"待执行"）
         type_counts = {}
-        for a in actions:
+        for a in exec_actions:
             t = a["type"]
             type_counts[t] = type_counts.get(t, 0) + 1
 
-        summary_text = "阈值：≥{}分 | 目标：{} | 共 {} 条操作".format(grade, dst_path, len(actions))
-        for t in ["同盘移动", "跨盘复制", "评分变更", "降级移回", "跳过"]:
+        summary_text = "阈值：≥{}分 | 目标：{} | 待执行 {} 条".format(grade, dst_path, len(exec_actions))
+        for t in ["同盘移动", "跨盘复制", "评分变更", "降级移回"]:
             if t in type_counts:
                 label = t
                 if t == "同盘移动":
@@ -7530,8 +8093,10 @@ function doSearch() {{
                 elif t == "跨盘复制":
                     label = "跨盘复制(源文件保留)"
                 summary_text += " | {}：{}".format(label, type_counts[t])
+        if skip_actions:
+            summary_text += "\n另有 {} 条跳过不处理（{}）".format(len(skip_actions), skip_reason_text)
 
-        ttk.Label(summary_frame, text=summary_text, wraplength=860, font=("Microsoft YaHei", 10)).pack(anchor=tk.W)
+        ttk.Label(summary_frame, text=summary_text, wraplength=_px(860), font=("Microsoft YaHei", 10), justify=tk.LEFT).pack(anchor=tk.W)
 
         # 特别警告
         move_count = type_counts.get("同盘移动", 0)
@@ -7542,60 +8107,65 @@ function doSearch() {{
                 warn_text += "⚠ 同盘移动：源目录文件将移走，DB路径将更新到新位置；"
             if downgrade_count > 0:
                 warn_text += "⚠ 降级移回：评分低于阈值的文件将移回原始目录；"
-            ttk.Label(summary_frame, text=warn_text, foreground="red", wraplength=860, font=("Microsoft YaHei", 9)).pack(anchor=tk.W, pady=(4, 0))
+            ttk.Label(summary_frame, text=warn_text, foreground="red", wraplength=_px(860), font=("Microsoft YaHei", 9)).pack(anchor=tk.W, pady=(4, 0))
 
         # ---- 动作列表（Treeview） ----
         tree_frame = ttk.Frame(win)
         tree_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
 
         columns = ("type", "numbers_name", "grade", "detail", "src_short", "dst_short")
-        tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended")
-        tree.heading("type", text="操作")
-        tree.heading("numbers_name", text="番号")
-        tree.heading("grade", text="评分")
-        tree.heading("detail", text="说明")
-        tree.heading("src_short", text="来源")
-        tree.heading("dst_short", text="目标")
+        if not exec_actions:
+            ttk.Label(
+                tree_frame,
+                text="没有需要执行的操作：{} 条全部为跳过，无需确认".format(len(skip_actions)),
+                font=(UI_FONT, 11), anchor=tk.CENTER, justify=tk.CENTER
+            ).pack(expand=True)
+        else:
+            tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended")
+            tree.heading("type", text="操作")
+            tree.heading("numbers_name", text="番号")
+            tree.heading("grade", text="评分")
+            tree.heading("detail", text="说明")
+            tree.heading("src_short", text="来源")
+            tree.heading("dst_short", text="目标")
 
-        tree.column("type", width=80, minwidth=60)
-        tree.column("numbers_name", width=120, minwidth=80)
-        tree.column("grade", width=50, minwidth=40)
-        tree.column("detail", width=180, minwidth=100)
-        tree.column("src_short", width=200, minwidth=80)
-        tree.column("dst_short", width=200, minwidth=80)
+            tree.column("type", width=_px(80), minwidth=_px(60))
+            tree.column("numbers_name", width=_px(120), minwidth=_px(80))
+            tree.column("grade", width=_px(50), minwidth=_px(40))
+            tree.column("detail", width=_px(180), minwidth=_px(100))
+            tree.column("src_short", width=_px(200), minwidth=_px(80))
+            tree.column("dst_short", width=_px(200), minwidth=_px(80))
 
-        # 颜色标签
-        tree.tag_configure("move", foreground="#CC6600")
-        tree.tag_configure("copy", foreground="#0066CC")
-        tree.tag_configure("change", foreground="#009900")
-        tree.tag_configure("downgrade", foreground="#CC0000")
-        tree.tag_configure("skip", foreground="#888888")
+            # 颜色标签
+            tree.tag_configure("move", foreground="#CC6600")
+            tree.tag_configure("copy", foreground="#0066CC")
+            tree.tag_configure("change", foreground="#009900")
+            tree.tag_configure("downgrade", foreground="#CC0000")
 
-        type_tag_map = {
-            "同盘移动": "move",
-            "跨盘复制": "copy",
-            "评分变更": "change",
-            "降级移回": "downgrade",
-            "跳过": "skip",
-        }
+            type_tag_map = {
+                "同盘移动": "move",
+                "跨盘复制": "copy",
+                "评分变更": "change",
+                "降级移回": "downgrade",
+            }
 
-        for a in actions:
-            tag = type_tag_map.get(a["type"], "")
-            src_short = a["src"]
-            dst_short = a["dst"]
-            # 截断过长的路径，只显示关键部分
-            if len(src_short) > 60:
-                src_short = "..." + src_short[-57:]
-            if len(dst_short) > 60:
-                dst_short = "..." + dst_short[-57:]
-            tree.insert("", tk.END, values=(
-                a["type"], a["numbers_name"], a["grade"], a["detail"], src_short, dst_short
-            ), tags=(tag,))
+            for a in exec_actions:
+                tag = type_tag_map.get(a["type"], "")
+                src_short = a["src"]
+                dst_short = a["dst"]
+                # 截断过长的路径，只显示关键部分
+                if len(src_short) > 60:
+                    src_short = "..." + src_short[-57:]
+                if len(dst_short) > 60:
+                    dst_short = "..." + dst_short[-57:]
+                tree.insert("", tk.END, values=(
+                    a["type"], a["numbers_name"], a["grade"], a["detail"], src_short, dst_short
+                ), tags=(tag,))
 
-        scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
-        tree.configure(yscrollcommand=scrollbar.set)
-        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            scrollbar = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=tree.yview)
+            tree.configure(yscrollcommand=scrollbar.set)
+            tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
 
         # ---- 底部按钮 ----
         btn_frame = ttk.Frame(win)
@@ -7610,15 +8180,20 @@ function doSearch() {{
         def on_cancel():
             win.destroy()
 
-        ttk.Button(btn_frame, text="确认执行", command=on_confirm).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(btn_frame, text="取消", command=on_cancel).pack(side=tk.RIGHT, padx=4)
+        if exec_actions:
+            ttk.Button(btn_frame, text="确认执行", command=on_confirm).pack(side=tk.RIGHT, padx=4)
+            ttk.Button(btn_frame, text="取消", command=on_cancel).pack(side=tk.RIGHT, padx=4)
+        else:
+            ttk.Button(btn_frame, text="关闭", command=on_cancel).pack(side=tk.RIGHT, padx=4)
 
         # 等待窗口关闭
         win.wait_window()
 
-        if result["confirmed"]:
+        if result["confirmed"] and exec_actions:
             self._log("用户确认，开始高分收集（≥{}分）=> {}（同盘将移动文件并更新数据库路径）...".format(grade, dst_path))
             self._run_in_thread(lambda: self._collect_highgrade_worker(grade, dst_path))
+        elif not exec_actions:
+            self._log("高分收集预览：没有需要执行的操作（{} 条全部跳过）".format(len(skip_actions)))
         else:
             self._log("高分收集已取消")
 
@@ -8074,7 +8649,7 @@ a:hover {{ text-decoration: underline; }}
         ttk.Label(row2, textvariable=self.book_status).pack(side=tk.LEFT, padx=10)
 
         # 进度条
-        self.book_progress = ttk.Progressbar(row2, length=200, mode="determinate")
+        self.book_progress = ttk.Progressbar(row2, length=_px(200), mode="determinate")
         self.book_progress.pack(side=tk.LEFT, padx=4)
         self.book_progress_label = tk.StringVar(value="")
         ttk.Label(row2, textvariable=self.book_progress_label).pack(side=tk.LEFT, padx=4)
@@ -10468,41 +11043,97 @@ a:hover {{ text-decoration: underline; }}
         self.book_progress["value"] = 100
 
     # --------------------------------------------------------
-    #  日志系统
+    #  配置自动保存（失焦 / 关键动作 / 定时兜底 / 关窗）
     # --------------------------------------------------------
-    def _on_close(self):
-        """窗口关闭时保存所有输入框的值到配置文件"""
-        try:
-            self.config["base_url"] = self.base_url.get()
-            self.config["crawl_begin"] = self.crawl_begin.get()
-            self.config["crawl_end"] = self.crawl_end.get()
-            self.config["crawl_threads"] = self.crawl_threads.get()
-            self.config["crawl_allow_uc"] = str(int(self.crawl_allow_uc.get()))
-            self.config["cookie_path"] = self.cookie_path.get()
-            self.config["offline_concurrent"] = self.offline_concurrent.get()
-            self.config["offline_crawl_begin"] = self.offline_crawl_begin.get()
-            self.config["offline_crawl_end"] = self.offline_crawl_end.get()
-            self.config["db_115_path"] = self.db_115_path.get()
-            self.config["file_path"] = self.file_path.get()
-            self.config["small_file_mb"] = self.small_file_mb.get()
-            self.config["file_dst_path"] = self.file_dst_path.get()
-            self.config["low_grade_val"] = self.low_grade_val.get()
-            self.config["keyword_val"] = self.keyword_val.get()
-            self.config["collect_grade"] = self.collect_grade.get()
-            self.config["collect_dst_path"] = self.collect_dst_path.get()
-            self.config["book_root"] = self.book_root.get()
-            self.config["book_start"] = self.book_start.get()
-            self.config["book_end"] = self.book_end.get()
-            self.config["theme"] = self.current_theme  # 保存主题偏好
-            # 保存窗口大小和位置
+    _CONFIG_FIELDS = (
+        "base_url", "crawl_begin", "crawl_end", "crawl_threads", "cookie_path",
+        "offline_concurrent", "offline_crawl_begin", "offline_crawl_end",
+        "db_115_path", "file_path", "small_file_mb", "file_dst_path",
+        "low_grade_val", "keyword_val", "collect_grade", "collect_dst_path",
+        "book_root", "book_start", "book_end",
+    )
+
+    def _collect_ui_config(self):
+        """把当前所有输入框的值收进 self.config。逐字段容错：
+        单个控件缺失/异常不会导致整批配置不保存。[FIX 2026-12-04]"""
+        for key in self._CONFIG_FIELDS:
             try:
-                self.config["window_geometry"] = self.root.geometry()
+                w = getattr(self, key, None)
+                if w is not None:
+                    self.config[key] = w.get()
             except Exception:
                 pass
-            save_config(self.config)
+        try:
+            self.config["crawl_allow_uc"] = str(int(bool(self.crawl_allow_uc.get())))
         except Exception:
             pass
+        try:
+            self.config["theme"] = self.current_theme
+        except Exception:
+            pass
+        try:
+            # 存回配置的是 96DPI 逻辑像素（与历史配置格式一致，换屏不会跑偏）
+            self.config["window_geometry"] = _geom_scale(
+                self.root.geometry(), 1.0 / UI_SCALE)
+        except Exception:
+            pass
+        return self.config
+
+    def _save_config_now(self, reason=""):
+        """立即落盘。自动保存 / 关键动作 / 关窗统一走这里。"""
+        try:
+            self._collect_ui_config()
+            return save_config(self.config)
+        except Exception as e:
+            print("[配置保存失败] {}: {}".format(reason, e), file=sys.stderr)
+            return False
+
+    def _bind_autosave(self):
+        """给所有输入框绑定失焦自动保存，并启动 60s 定时兜底。
+        改完结束帖号切走焦点即落盘，不再依赖正常关窗。[FIX 2026-12-04]"""
+        count = [0]
+
+        def on_focusout(_e):
+            self._save_config_now("失焦")
+
+        def walk(w):
+            try:
+                children = w.winfo_children()
+            except Exception:
+                return
+            for ch in children:
+                try:
+                    if isinstance(ch, (ttk.Entry, ttk.Combobox, tk.Entry)):
+                        ch.bind("<FocusOut>", on_focusout, add="+")
+                        count[0] += 1
+                except Exception:
+                    pass
+                walk(ch)
+
+        try:
+            walk(self.root)
+        except Exception:
+            pass
+        self._autosave_tick()
+        return count[0]
+
+    def _autosave_tick(self):
+        """每 60 秒兜底保存一次，防止崩溃 / 强杀 / 断电丢失配置。"""
+        try:
+            if self.root.winfo_exists():
+                self._save_config_now("定时")
+                self.root.after(60000, self._autosave_tick)
+        except Exception:
+            pass
+
+    def _on_close(self):
+        """窗口关闭时保存所有输入框的值到配置文件"""
+        self._save_config_now("关窗")
         self.root.destroy()
+
+    # --------------------------------------------------------
+    #  日志系统
+    # --------------------------------------------------------
 
     def _log(self, msg):
         """线程安全的日志写入（文件写盘攒批，避免每条都 open/write 拖慢 worker）"""
@@ -10525,10 +11156,25 @@ a:hover {{ text-decoration: underline; }}
             except queue.Empty:
                 break
         if batch:
+            lines = "\n".join(batch) + "\n"
             self.log_text.config(state=tk.NORMAL)
-            self.log_text.insert(tk.END, "\n".join(batch) + "\n")
+            self.log_text.insert(tk.END, lines)
             self.log_text.see(tk.END)
             self.log_text.config(state=tk.DISABLED)
+            # 爬取期间同步镜像到统计卡：用户盯着统计区也能看到逐帖实时日志，
+            # 不必切到底部运行日志区。只保留最近若干行，避免长爬取撑爆内存。
+            if self._crawl_live:
+                try:
+                    cr = self.crawl_result
+                    cr.config(state=tk.NORMAL)
+                    cr.insert(tk.END, lines)
+                    cr.see(tk.END)
+                    # 超过 400 行时裁掉前半部分
+                    if int(cr.index("end-1c").split(".")[0]) > 400:
+                        cr.delete("1.0", "200.0")
+                    cr.config(state=tk.DISABLED)
+                except Exception:
+                    pass
         # 顺便把缓冲的日志落盘（最多积压 2 秒）
         with self._logfile_lock:
             pending = bool(self._logfile_buf) and (time.time() - self._logfile_last >= 2)
