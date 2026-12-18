@@ -33,6 +33,7 @@ _CORE_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__fil
 if _CORE_ROOT not in sys.path:
     sys.path.insert(0, _CORE_ROOT)
 from src.core import db as core_db
+from src.core import library as core_library, magnet as core_magnet
 from src.core.crawler import (book as crawler_book, forum as crawler_forum,
                             offline_site as crawler_offline_site)
 from src.core.db import (_append_auto_fields, _build_norm_fanhao_index, _clean_performer,
@@ -1055,10 +1056,7 @@ class SyaApp:
         self._crawl_stop_reason = ""  # 爬取终止原因
 
         # 黑名单/白名单缓存（避免每次查询都开DB连接）
-        self._black_set = None
-        self._good_set = None
-        self._list_cache_time = 0  # 上次缓存时间
-        self._list_cache_ttl = 30  # 缓存30秒
+        self._lists = core_library.ListCache(ttl=30)  # 黑名单 / 关注名单缓存，30 秒
 
         # 115扫描计数器
         self._check_115_count = 0
@@ -1531,39 +1529,16 @@ class SyaApp:
     #  黑名单/白名单缓存（性能优化）
     # --------------------------------------------------------
     def _refresh_list_cache(self):
-        """刷新黑名单/白名单缓存（带 TTL）"""
-        now = time.time()
-        if self._black_set is not None and (now - self._list_cache_time) < self._list_cache_ttl:
-            return  # 缓存未过期
-        con = get_db_conn()
-        cur = con.cursor()
-        cur.execute("SELECT name FROM black_table")
-        self._black_set = {row[0] for row in cur.fetchall()}
-        cur.execute("SELECT name FROM good_performer")
-        self._good_set = {row[0] for row in cur.fetchall()}
-        cur.close()
-        con.close()
-        self._list_cache_time = now
+        """刷新黑名单/关注名单缓存（带 TTL）→ core.library.ListCache"""
+        self._lists.refresh()
 
     def _is_black(self, performer):
-        """判断演员是否在黑名单（使用缓存，O(1)查找，适合批量场景）"""
-        self._refresh_list_cache()
-        clean = _clean_performer(performer)
-        if clean in self._black_set:
-            return True
-        if performer and performer.strip() != clean and performer.strip() in self._black_set:
-            return True
-        return False
+        """演员是否在黑名单（内存缓存，O(1)）→ core.library.ListCache"""
+        return self._lists.is_black(performer)
 
     def _is_good(self, performer):
-        """判断演员是否在关注名单（使用缓存，O(1)查找，适合批量场景）"""
-        self._refresh_list_cache()
-        clean = _clean_performer(performer)
-        if clean in self._good_set:
-            return True
-        if performer and performer.strip() != clean and performer.strip() in self._good_set:
-            return True
-        return False
+        """演员是否在关注名单（内存缓存，O(1)）→ core.library.ListCache"""
+        return self._lists.is_good(performer)
 
     def _default_geometry(self):
         """默认窗口尺寸：按屏幕可用尺寸取，避免小屏被裁或大屏太窄"""
@@ -2274,22 +2249,11 @@ class SyaApp:
             "也可以在上方搜索框输入番号 / 演员后回车")
 
     def _load_video_from_record(self, rec):
-        """从数据库查询结果 rec（tuple）加载到 self.cur_video，消除重复赋值代码。
-        rec 应为按 AV_COLUMNS 顺序的查询结果。
-        """
-        self.cur_video["key"] = rec[IDX_NUMBERS_NAME]
-        self.cur_video["path"] = rec[IDX_LOCAL_PATH] or ""
-        self.cur_video["fanhao"] = rec[IDX_DESIGNATION]
-        self.cur_video["performer"] = rec[IDX_PERFORMER]
-        self.cur_video["mosaic"] = rec[IDX_MOSAIC]
-        self.cur_video["video_name"] = rec[IDX_FILM_NAME]
-        self.cur_video["grade"] = rec[IDX_GRADE] if rec[IDX_GRADE] is not None else ""
-        self.cur_video["created_at"] = rec[IDX_CREATED_AT] if len(rec) > IDX_CREATED_AT and rec[IDX_CREATED_AT] else ""
-        self.cur_video["updated_at"] = rec[IDX_UPDATED_AT] if len(rec) > IDX_UPDATED_AT and rec[IDX_UPDATED_AT] else ""
-        self.cur_video["last_action"] = rec[IDX_LAST_ACTION] if len(rec) > IDX_LAST_ACTION and rec[IDX_LAST_ACTION] else ""
+        """从数据库查询结果 rec（tuple）加载到 self.cur_video → core.library.video_from_record"""
+        self.cur_video.update(core_library.video_from_record(rec))
 
     def _update_video_info(self, extra=""):
-        """刷新右侧视频信息"""
+        """刷新右侧视频信息（查询部分在 core.library，这里只负责排版显示）"""
         SEP = "-" * 40
         self.vid_info.delete(1.0, tk.END)
         self.vid_info.config(state=tk.NORMAL)
@@ -2303,6 +2267,14 @@ class SyaApp:
         self.vid_info.tag_configure("tag_none", foreground=_c["tag_none"], font=(MONO_FONT, MONO_FONT_SIZE))
         self.vid_info.tag_configure("sep", foreground=_c["separator"])
         self.vid_info.tag_configure("extra_msg", foreground=_c["warn"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+
+        def bar(tag, label, count, max_cnt):
+            """一行文本柱状图"""
+            self.vid_info.tag_configure(tag, foreground=self._grade_color_band(tag),
+                                        font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.vid_info.insert(tk.END, "  {:>8s} ".format(label))
+            self.vid_info.insert(tk.END, "|" + "=" * core_library.bar_for(count, max_cnt), tag)
+            self.vid_info.insert(tk.END, " {}部\n".format(count))
 
         # ========== 区块1: 视频信息 ==========
         self.vid_info.insert(tk.END, "[ 视频信息 ]\n", "section_title")
@@ -2336,57 +2308,20 @@ class SyaApp:
         # ========== 区块2: 当前演员统计 ==========
         if v["performer"]:
             try:
-                clean_p = _clean_performer(v["performer"])
-                con2 = get_db_conn(timeout=3)  # 短超时，避免爬取线程锁竞争导致主线程卡死
-                cur2 = con2.cursor()
-                cur2.execute(
-                    "SELECT grade, count(*) FROM av WHERE performer = ? AND grade IS NOT NULL "
-                    "GROUP BY grade ORDER BY grade DESC", (clean_p,))
-                p_grades = cur2.fetchall()
-                cur2.execute("SELECT count(*) FROM av WHERE performer = ? AND local_path IS NOT NULL", (clean_p,))
-                p_local = cur2.fetchone()[0]
-                cur2.execute("SELECT count(*) FROM av WHERE performer = ?", (clean_p,))
-                p_total = cur2.fetchone()[0]
-                cur2.close()
-                con2.close()
-
+                s = core_library.performer_stats(v["performer"])  # 短超时，避免爬取线程锁竞争导致主线程卡死
                 self.vid_info.insert(tk.END, SEP + "\n", "sep")
-                self.vid_info.insert(tk.END, "[ {} - 演员统计 ]\n".format(clean_p), "section_title")
-
-                if p_grades:
-                    p_buckets = {}
-                    below_60 = 0
-                    for g, cnt in p_grades:
-                        if g < 60:
-                            below_60 += cnt
-                        else:
-                            band = (g // 10) * 10
-                            p_buckets[band] = p_buckets.get(band, 0) + cnt
-                    max_cnt = max(max(p_buckets.values()), below_60) if p_buckets else below_60
-                    if max_cnt == 0:
-                        max_cnt = 1
-
-                    for band in sorted(p_buckets.keys(), reverse=True):
-                        label = "100分" if band >= 100 else "{}-{}分".format(band, band + 9)
-                        cnt = p_buckets[band]
-                        bar_len = max(1, int(cnt / max_cnt * 20))
-                        bar = "|" + "=" * bar_len
-                        color = self._grade_color(band)
-                        tag_name = "pgrade_{}".format(band)
-                        self.vid_info.tag_configure(tag_name, foreground=color, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
-                        self.vid_info.insert(tk.END, "  {:>8s} ".format(label))
-                        self.vid_info.insert(tk.END, bar, tag_name)
-                        self.vid_info.insert(tk.END, " {}部\n".format(cnt))
-                    if below_60 > 0:
-                        bar_len = max(1, int(below_60 / max_cnt * 20))
-                        bar = "|" + "=" * bar_len
-                        tag_name = "pgrade_below60"
-                        self.vid_info.tag_configure(tag_name, foreground=self.theme_colors["bad"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
-                        self.vid_info.insert(tk.END, "  {:>8s} ".format("60分以下"))
-                        self.vid_info.insert(tk.END, bar, tag_name)
-                        self.vid_info.insert(tk.END, " {}部\n".format(below_60))
-
-                self.vid_info.insert(tk.END, "本地视频：{}部 | 全量视频：{}部\n".format(p_local, p_total))
+                self.vid_info.insert(tk.END, "[ {} - 演员统计 ]\n".format(_clean_performer(v["performer"])), "section_title")
+                counts = [c for _, c in s["buckets"]] + [s["below_60"]]
+                max_cnt = max(counts) if s["buckets"] else s["below_60"]
+                for band, cnt in s["buckets"]:
+                    bar("pgrade_{}".format(band), core_library.band_label(band), cnt, max_cnt)
+                if s["below_60"] > 0:
+                    self.vid_info.tag_configure("pgrade_below60", foreground=self.theme_colors["bad"],
+                                                font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+                    self.vid_info.insert(tk.END, "  {:>8s} ".format("60分以下"))
+                    self.vid_info.insert(tk.END, "|" + "=" * core_library.bar_for(s["below_60"], max_cnt), "pgrade_below60")
+                    self.vid_info.insert(tk.END, " {}部\n".format(s["below_60"]))
+                self.vid_info.insert(tk.END, "本地视频：{}部 | 全量视频：{}部\n".format(s["local"], s["total"]))
             except sqlite3.OperationalError:
                 # DB被爬取线程锁定时，跳过演员统计而不是卡死主线程
                 self.vid_info.insert(tk.END, SEP + "\n", "sep")
@@ -2396,43 +2331,14 @@ class SyaApp:
 
         # ========== 区块3: 全局统计 ==========
         try:
-            con = get_db_conn(timeout=3)  # 短超时，避免爬取线程锁竞争导致主线程卡死
-            cur = con.cursor()
-            cur.execute("SELECT count(*) FROM av WHERE local_path IS NOT NULL")
-            total = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM av WHERE local_path IS NOT NULL AND grade IS NULL")
-            ungraded = cur.fetchone()[0]
-            cur.execute("SELECT count(*) FROM av WHERE local_path IS NOT NULL AND grade IS NULL AND zzz IS NULL")
-            nozzz = cur.fetchone()[0]
-            cur.execute(
-                "SELECT grade, count(*) FROM av WHERE local_path IS NOT NULL AND grade IS NOT NULL AND grade >= 60 "
-                "GROUP BY grade ORDER BY grade DESC")
-            grade_dist = cur.fetchall()
-            cur.close()
-            con.close()
-
+            s = core_library.global_stats()  # 短超时，避免爬取线程锁竞争导致主线程卡死
             self.vid_info.insert(tk.END, SEP + "\n", "sep")
             self.vid_info.insert(tk.END, "[ 全局统计 ]\n", "section_title")
-            self.vid_info.insert(tk.END, "本地视频：{} | 未评分：{} | NoZZZ未评分：{}\n".format(total, ungraded, nozzz))
-            if grade_dist:
-                buckets = {}
-                for g, cnt in grade_dist:
-                    band = (g // 10) * 10
-                    buckets[band] = buckets.get(band, 0) + cnt
-                max_cnt = max(buckets.values()) if buckets else 1
-                if max_cnt == 0:
-                    max_cnt = 1
-                for band in sorted(buckets.keys(), reverse=True):
-                    label = "100分" if band >= 100 else "{}-{}分".format(band, band + 9)
-                    cnt = buckets[band]
-                    bar_len = max(1, int(cnt / max_cnt * 20))
-                    bar = "|" + "=" * bar_len
-                    color = self._grade_color(band)
-                    tag_name = "ggrade_{}".format(band)
-                    self.vid_info.tag_configure(tag_name, foreground=color, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
-                    self.vid_info.insert(tk.END, "  {:>8s} ".format(label))
-                    self.vid_info.insert(tk.END, bar, tag_name)
-                    self.vid_info.insert(tk.END, " {}部\n".format(cnt))
+            self.vid_info.insert(tk.END, "本地视频：{} | 未评分：{} | NoZZZ未评分：{}\n".format(
+                s["total"], s["ungraded"], s["nozzz"]))
+            max_cnt = max([c for _, c in s["buckets"]] or [0])
+            for band, cnt in s["buckets"]:
+                bar("ggrade_{}".format(band), core_library.band_label(band), cnt, max_cnt)
         except Exception:
             pass
 
@@ -2443,6 +2349,10 @@ class SyaApp:
 
         # 刷新状态栏
         self._refresh_statusbar()
+
+    def _grade_color_band(self, tag):
+        """pgrade_<档位> / ggrade_<档位> 这样的标签名对应的评分段颜色"""
+        return self._grade_color(int(tag.rsplit("_", 1)[1]))
 
     def _grade_color(self, band):
         """评分段对应颜色：高分绿色，中分黄色，低分红色（跟随主题语义色）"""
@@ -2458,15 +2368,7 @@ class SyaApp:
 
     def _rand_video(self, include_zzz):
         try:
-            con = get_db_conn()
-            cur = con.cursor()
-            if include_zzz:
-                cur.execute("SELECT {} FROM av WHERE local_path IS NOT NULL AND grade IS NULL ORDER BY RANDOM() LIMIT 1".format(AV_COLUMNS))
-            else:
-                cur.execute("SELECT {} FROM av WHERE local_path IS NOT NULL AND grade IS NULL AND zzz IS NULL ORDER BY RANDOM() LIMIT 1".format(AV_COLUMNS))
-            rec = cur.fetchone()
-            cur.close()
-            con.close()
+            rec = core_library.random_ungraded(include_zzz)
             if rec is None:
                 self._update_video_info("没有符合条件的视频")
                 return
@@ -2479,30 +2381,13 @@ class SyaApp:
     #  搜索功能（功能10）
     # --------------------------------------------------------
     def _search_video(self):
-        """按番号/演员/片名/关键词搜索视频"""
+        """按番号/演员/片名/关键词搜索视频（查询在 core.library.search_videos）"""
         keyword = self.vid_search_entry.get().strip()
         if not keyword:
             return
         search_type = self.vid_search_type.get()
         try:
-            con = get_db_conn()
-            cur = con.cursor()
-            if search_type == "番号":
-                cur.execute("SELECT {} FROM av WHERE designation LIKE ? LIMIT 50".format(AV_COLUMNS),
-                            ("%{}%".format(keyword),))
-            elif search_type == "演员":
-                cur.execute("SELECT {} FROM av WHERE performer LIKE ? LIMIT 50".format(AV_COLUMNS),
-                            ("%{}%".format(keyword),))
-            elif search_type == "片名":
-                cur.execute("SELECT {} FROM av WHERE film_name LIKE ? LIMIT 50".format(AV_COLUMNS),
-                            ("%{}%".format(keyword),))
-            else:  # 关键词（搜全部）
-                cur.execute(
-                    "SELECT {} FROM av WHERE designation LIKE ? OR performer LIKE ? OR film_name LIKE ? OR name LIKE ? LIMIT 50".format(AV_COLUMNS),
-                    ("%{}%".format(keyword),) * 4)
-            results = cur.fetchall()
-            cur.close()
-            con.close()
+            results = core_library.search_videos(keyword, search_type)
         except Exception as e:
             self._log("[搜索] 失败：{}".format(e))
             return
@@ -2516,8 +2401,7 @@ class SyaApp:
 
         # 如果只有一条结果，直接选中
         if len(results) == 1:
-            rec = results[0]
-            self._load_video_from_record(rec)
+            self._load_video_from_record(results[0])
             self._update_video_info()
             return
 
@@ -2525,7 +2409,7 @@ class SyaApp:
         self.vid_info.delete(1.0, tk.END)
         self.vid_info.config(state=tk.NORMAL)
         self.vid_info.tag_configure("section_title", foreground=self.theme_colors["section_title"],
-                                     font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+                                    font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
         self.vid_info.insert(tk.END, "[ 搜索结果: {} ] 共{}条\n".format(keyword, len(results)), "section_title")
 
         for i, rec in enumerate(results[:30]):
@@ -2568,92 +2452,52 @@ class SyaApp:
     #  撤销功能（功能9）
     # --------------------------------------------------------
     def _undo_last_action(self):
-        """撤销最近一次操作"""
-        record = self.action_history.pop()
+        """撤销最近一次操作（数据库操作在 core.library.undo_last）"""
+        record, err = core_library.undo_last(self.action_history)
         if not record:
             self.undo_status.set("无可撤销")
             return
 
-        action = record["action"]
-        key = record["key"]
-        old = record["old_data"]
-
-        try:
-            if action == "grade":
-                # 撤销评分
-                if old.get("grade") is not None and old["grade"] != "":
-                    link_db_cmd("UPDATE av SET grade = ? WHERE numbers_name = ?",
-                                (old["grade"], key), action="撤销评分")
-                else:
-                    link_db_cmd("UPDATE av SET grade = NULL WHERE numbers_name = ?", (key,), action="撤销评分")
-                self._log("[撤销] 评分已恢复：{} => {}".format(key, old.get("grade", "NULL")))
-
-            elif action == "delete":
-                # 撤销删除（恢复 local_path 和 exist_in_115）
-                if old.get("local_path"):
-                    link_db_cmd("UPDATE av SET local_path = ? WHERE numbers_name = ?",
-                                (old["local_path"], key), action="撤销删除")
-                if old.get("exist_in_115") is not None:
-                    link_db_cmd("UPDATE av SET exist_in_115 = ? WHERE numbers_name = ?",
-                                (old["exist_in_115"], key), action="撤销删除")
-                self._log("[撤销] 删除已恢复：{} (路径恢复，但文件已被物理删除)".format(key))
-
-            elif action == "black_add":
-                link_db_cmd("DELETE FROM black_table WHERE name = ?", (old.get("name", ""),))
-                self._log("[撤销] 黑名单已移除：{}".format(old.get("name", "")))
-
-            elif action == "black_remove":
-                link_db_cmd("INSERT OR IGNORE INTO black_table (name) VALUES (?)", (old.get("name", ""),))
-                self._log("[撤销] 黑名单已恢复：{}".format(old.get("name", "")))
-
-            elif action == "good_add":
-                link_db_cmd("DELETE FROM good_performer WHERE name = ?", (old.get("name", ""),))
-                self._log("[撤销] 关注已移除：{}".format(old.get("name", "")))
-
-            elif action == "good_remove":
-                link_db_cmd("INSERT OR IGNORE INTO good_performer (name) VALUES (?)", (old.get("name", ""),))
-                self._log("[撤销] 关注已恢复：{}".format(old.get("name", "")))
-
-            # 如果撤销的是当前视频的操作，刷新显示
-            if key == self.cur_video.get("key"):
-                # 重新从数据库加载当前视频信息
-                con = get_db_conn()
-                cur = con.cursor()
-                cur.execute("SELECT {} FROM av WHERE numbers_name = ?".format(AV_COLUMNS), (key,))
-                rec = cur.fetchone()
-                cur.close()
-                con.close()
-                if rec:
-                    self._load_video_from_record(rec)
-                    self._update_video_info("已撤销：{}".format(action))
-
-            self.undo_status.set("")
-        except sqlite3.OperationalError as e:
-            if "locked" in str(e):
+        action, key, old = record["action"], record["key"], record["old_data"]
+        if err is not None:
+            if "locked" in str(err):
                 messagebox.showwarning("数据库繁忙", "数据库正被爬取线程占用，请稍后再试")
                 self._log("[撤销] 失败：数据库锁定")
             else:
-                self._log("[撤销] 失败：{}".format(e))
+                self._log("[撤销] 失败：{}".format(err))
             self.undo_status.set("撤销失败")
+            return
+
+        if action == "grade":
+            self._log("[撤销] 评分已恢复：{} => {}".format(key, old.get("grade", "NULL")))
+        elif action == "delete":
+            self._log("[撤销] 删除已恢复：{} (路径恢复，但文件已被物理删除)".format(key))
+        elif action == "black_add":
+            self._log("[撤销] 黑名单已移除：{}".format(old.get("name", "")))
+        elif action == "black_remove":
+            self._log("[撤销] 黑名单已恢复：{}".format(old.get("name", "")))
+        elif action == "good_add":
+            self._log("[撤销] 关注已移除：{}".format(old.get("name", "")))
+        elif action == "good_remove":
+            self._log("[撤销] 关注已恢复：{}".format(old.get("name", "")))
+
+        # 如果撤销的是当前视频的操作，刷新显示
+        if key == self.cur_video.get("key"):
+            rec = core_library.fetch_video(key)
+            if rec:
+                self._load_video_from_record(rec)
+                self._update_video_info("已撤销：{}".format(action))
+
+        self.undo_status.set("")
 
     def _play_video(self):
         path = self.cur_video["path"]
-        if not path or not os.path.isfile(path):
-            link_db_cmd("UPDATE av SET local_path = NULL WHERE numbers_name = ?", (self.cur_video["key"],), action="路径不可达")
-            link_db_cmd("UPDATE av SET exist_in_115 = NULL WHERE numbers_name = ?", (self.cur_video["key"],), action="路径不可达")
-            link_db_cmd("UPDATE av SET grade = 10 WHERE numbers_name = ?", (self.cur_video["key"],), action="路径不可达")
+        if not core_library.file_playable(path):
+            core_library.mark_path_unreachable(self.cur_video["key"])
             self.cur_video["grade"] = 10
             self._update_video_info("路径不可达，已更新数据库，评分设为10")
             return
-        # 跨平台打开文件：Windows 用 cmd start，macOS 用 open，Linux 用 xdg-open
-        import subprocess
-        import sys
-        if sys.platform == "win32":
-            subprocess.Popen(["cmd", "/c", "start", "", path], shell=False)
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", path], shell=False)
-        else:
-            subprocess.Popen(["xdg-open", path], shell=False)
+        core_library.open_file(path)
 
     def _grade_video(self):
         try:
@@ -2665,11 +2509,10 @@ class SyaApp:
             self._update_video_info("当前没有选中视频")
             return
         # 记录操作历史（功能9）
-        old_grade = self.cur_video.get("grade", "")
-        self.action_history.push("grade", self.cur_video["key"], {"grade": old_grade})
+        self.action_history.push("grade", self.cur_video["key"], {"grade": self.cur_video.get("grade", "")})
         self.undo_status.set("可撤销: 评分")
         try:
-            link_db_cmd("UPDATE av SET grade = ? WHERE numbers_name = ?", (grade, self.cur_video["key"]), action="评分")
+            core_library.set_grade(self.cur_video["key"], grade)
         except sqlite3.OperationalError as e:
             if "locked" in str(e):
                 messagebox.showwarning("数据库繁忙", "数据库正被爬取线程占用，请稍后再试")
@@ -2686,12 +2529,7 @@ class SyaApp:
             messagebox.showerror("错误", "分数必须是整数")
             return
         try:
-            con = get_db_conn()
-            cur = con.cursor()
-            cur.execute("SELECT {} FROM av WHERE local_path IS NOT NULL AND grade >= ? ORDER BY RANDOM() LIMIT 1".format(AV_COLUMNS), (grade,))
-            rec = cur.fetchone()
-            cur.close()
-            con.close()
+            rec = core_library.random_graded(grade)
             if rec is None:
                 self._update_video_info("没有>={}分的视频".format(grade))
                 return
@@ -2702,76 +2540,26 @@ class SyaApp:
 
     def _delete_video(self):
         key = self.cur_video["key"]
-        path = self.cur_video["path"]
         if not key:
             self._update_video_info("当前没有选中视频")
             return
         # 确认弹窗
         if not messagebox.askyesno("确认删除", "确定要删除当前视频吗？\n番号: {}".format(self.cur_video.get("fanhao", key))):
             return
+        removed, old = core_library.delete_video(key, self.cur_video["path"])
         # 记录操作历史（功能9）
-        self.action_history.push("delete", key, {
-            "local_path": path,
-            "exist_in_115": 1,
-        })
+        self.action_history.push("delete", key, old)
         self.undo_status.set("可撤销: 删除(文件不可恢复)")
-        link_db_cmd("UPDATE av SET local_path = NULL WHERE numbers_name = ?", (key,), action="删除")
-        link_db_cmd("UPDATE av SET exist_in_115 = NULL WHERE numbers_name = ?", (key,), action="删除")
-        if path and os.path.exists(path):
-            os.remove(path)
-            self._update_video_info("已删除文件并更新数据库")
-        else:
-            self._update_video_info("文件不存在，已更新数据库")
+        self._update_video_info("已删除文件并更新数据库" if removed else "文件不存在，已更新数据库")
 
     def _toggle_performer(self, list_type, add):
-        performer = self.cur_video["performer"]
-        if not performer:
-            self._update_video_info("当前演员为空")
-            return
-        # 清理 HTML 残留，避免脏数据入库
-        clean_name = _clean_performer(performer)
-        if list_type == "black":
-            if add:
-                if judge_performer(performer):
-                    self._update_video_info("演员已在黑名单中")
-                    return
-                if judge_performer_is_good(performer):
-                    self._update_video_info("请先删除白名单：{}".format(clean_name))
-                    return
-                link_db_cmd("INSERT INTO black_table (name) VALUES (?)", (clean_name,))
-                self.action_history.push("black_add", self.cur_video["key"], {"name": clean_name})
-                self.undo_status.set("可撤销: +黑名单")
-                self._update_video_info("已加入黑名单：{}".format(clean_name))
-            else:
-                if not judge_performer(performer):
-                    self._update_video_info("演员不在黑名单中")
-                    return
-                # 同时删除清理后和原始的名字，确保脏数据也能清理
-                link_db_cmd("DELETE FROM black_table WHERE name = ?", (clean_name,))
-                if performer.strip() != clean_name:
-                    link_db_cmd("DELETE FROM black_table WHERE name = ?", (performer.strip(),))
-                self.action_history.push("black_remove", self.cur_video["key"], {"name": clean_name})
-                self.undo_status.set("可撤销: -黑名单")
-                self._update_video_info("已从黑名单移除：{}".format(clean_name))
-        elif list_type == "good":
-            if add:
-                if judge_performer_is_good(performer):
-                    self._update_video_info("演员已在关注名单中")
-                    return
-                link_db_cmd("INSERT INTO good_performer (name) VALUES (?)", (clean_name,))
-                self.action_history.push("good_add", self.cur_video["key"], {"name": clean_name})
-                self.undo_status.set("可撤销: +关注")
-                self._update_video_info("已加入关注名单：{}".format(clean_name))
-            else:
-                if not judge_performer_is_good(performer):
-                    self._update_video_info("演员不在关注名单中")
-                    return
-                link_db_cmd("DELETE FROM good_performer WHERE name = ?", (clean_name,))
-                if performer.strip() != clean_name:
-                    link_db_cmd("DELETE FROM good_performer WHERE name = ?", (performer.strip(),))
-                self.action_history.push("good_remove", self.cur_video["key"], {"name": clean_name})
-                self.undo_status.set("可撤销: -关注")
-                self._update_video_info("已从关注名单移除：{}".format(clean_name))
+        ok, msg, name = core_library.toggle_performer(self.cur_video["performer"], list_type, add)
+        if ok:
+            kind, verb = list_type.split("_")[0], "add" if add else "remove"
+            label = "黑名单" if kind == "black" else "关注"
+            self.action_history.push(kind + "_" + verb, self.cur_video["key"], {"name": name})
+            self.undo_status.set("可撤销: {}{}".format("+" if add else "-", label))
+        self._update_video_info(msg)
 
     # ============ Tab 3: 磁力生成 ============
     # [ARCH] 如果将来拆分模块，可将 _build_magnet_tab 及其相关方法提取到 magnet_tab.py
@@ -2834,202 +2622,52 @@ class SyaApp:
         self._set_placeholder(self.magnet_text, "点「生成磁力」后，磁力链接会显示在这里")
 
     def _gen_magnet(self):
+        """按条件生成磁力链接（查询与过滤在 core.magnet.generate）"""
         try:
             num = int(self.magnet_num.get())
         except ValueError:
             messagebox.showerror("错误", "数量必须是整数")
             return
-
-        white_only = self.magnet_white_only.get()
-        show_info = self.magnet_show_info.get()
-        performer_kw = self.magnet_performer.get().strip()
-        mosaic_filter = self.magnet_mosaic.get()
-        sort_by = self.magnet_sort.get()
         try:
             min_size_gb = float(self.magnet_min_size.get())
         except ValueError:
             min_size_gb = 0
 
         try:
-            con = get_db_conn()
-            cur = con.cursor()
-
-            # 构建 SQL：把过滤条件尽量下推到 SQL 层
-            conditions = ["local_path IS NULL", "grade IS NULL", "magnet IS NOT NULL"]
-            params = []
-
-            # 排除无码破解（-UC 后缀）
-            conditions.append("numbers_name NOT LIKE '%%-UC'")
-
-            # 有码/无码筛选
-            if mosaic_filter == "有码":
-                conditions.append("mosaic = '有码'")
-            elif mosaic_filter == "无码":
-                conditions.append("mosaic = '无码'")
-
-            # 演员搜索
-            if performer_kw:
-                conditions.append("performer LIKE ?")
-                params.append("%{}%".format(performer_kw))
-
-            # 最小大小（解析 GB）
-            # SQLite 不支持 REGEXP_REPLACE，大小过滤移到 Python 层处理
-            # min_size_gb 过滤在结果返回后用 Python 实现
-
-            where_clause = " AND ".join(conditions)
-
-            # 排序
-            if sort_by == "热度降序":
-                order_clause = "hot_num DESC"
-            elif sort_by == "查看降序":
-                order_clause = "view DESC"
-            elif sort_by == "最新入库":
-                order_clause = "zzz DESC"
-            else:
-                order_clause = "RANDOM()"
-
-            sql = "SELECT numbers_name, performer, magnet, size, hot_num, film_name, mosaic FROM av WHERE {} ORDER BY {} LIMIT ?".format(
-                where_clause, order_clause
-            )
-            params.append(num)
-
-            cur.execute(sql, params)
-            records = cur.fetchall()
-            cur.close()
-            con.close()
-
-            # 生成结果
-            self.magnet_text.delete(1.0, tk.END)
-            magnets_only = []  # 纯磁力链接列表（用于复制）
-            skipped_blacklist = 0
-            skipped_white = 0
-
-            for rec in records:
-                fanhao, performer, magnet, size, hot_num, film_name, mosaic = rec
-
-                # Python 层大小过滤（SQLite 不支持 REGEXP_REPLACE）
-                if min_size_gb > 0:
-                    try:
-                        num_str = re.sub(r'[^0-9.]', '', size or '0')
-                        size_val = float(num_str)
-                        # 判断单位：M 还是 G
-                        if size and ('M' in size.upper()):
-                            size_val = size_val / 1024  # MB → GB
-                        if size_val < min_size_gb:
-                            continue
-                    except (ValueError, ZeroDivisionError):
-                        pass
-
-                # 黑名单过滤
-                if self._is_black(performer):
-                    skipped_blacklist += 1
-                    continue
-
-                # 白名单过滤
-                if white_only and not self._is_good(performer):
-                    skipped_white += 1
-                    continue
-
-                magnets_only.append(magnet)
-
-                if show_info:
-                    # 带信息格式：磁力链接 + 影片信息
-                    info_line = "{} | {} | {} | {} | 热度:{}".format(
-                        fanhao, performer, size, film_name[:25] if film_name else "", hot_num
-                    )
-                    self.magnet_text.insert(tk.END, magnet + "\n")
-                    self.magnet_text.insert(tk.END, "  >> " + info_line + "\n\n")
-                else:
-                    self.magnet_text.insert(tk.END, magnet + "\n")
-
-            # 保存纯磁力列表供复制用
-            self._magnets_list = magnets_only
-
-            # 统计汇报
+            rows, s = core_magnet.generate(
+                num, self.magnet_sort.get(), self.magnet_mosaic.get(), self.magnet_performer.get().strip(),
+                min_size_gb, self.magnet_white_only.get(), self._lists)
+            self._show_magnets(rows, self.magnet_show_info.get())
             self._log("[磁力] 查询到 {} 条，黑名单过滤 {} 条，非白名单过滤 {} 条，最终 {} 条".format(
-                len(records), skipped_blacklist, skipped_white, len(magnets_only)))
-
+                s["fetched"], s["skipped_blacklist"], s["skipped_white"], s["final"]))
         except Exception as e:
             self._log("[磁力] 生成失败：{}".format(e))
 
+    def _show_magnets(self, rows, show_info):
+        """把磁力结果写进结果区，并保存纯磁力列表供复制"""
+        self.magnet_text.delete(1.0, tk.END)
+        self.magnet_text.insert(tk.END, core_magnet.render(rows, show_info))
+        self._magnets_list = core_magnet.magnets_only(rows)
+
     def _copy_magnet(self):
         """复制纯磁力链接（不含影片信息）到剪贴板"""
-        if hasattr(self, '_magnets_list') and self._magnets_list:
-            text = "\n".join(self._magnets_list)
-            self.root.clipboard_clear()
-            self.root.clipboard_append(text)
-            self._log("[磁力] 已复制 {} 条磁力链接到剪贴板".format(len(self._magnets_list)))
-        else:
+        magnets = getattr(self, "_magnets_list", None)
+        if not magnets:
             # 兜底：从文本框提取
-            text = self.magnet_text.get(1.0, tk.END).strip()
-            if text:
-                # 只提取 magnet:? 开头的行
-                lines = [l.strip() for l in text.splitlines() if l.strip().startswith("magnet:")]
-                if lines:
-                    self.root.clipboard_clear()
-                    self.root.clipboard_append("\n".join(lines))
-                    self._log("[磁力] 已复制 {} 条磁力链接到剪贴板".format(len(lines)))
+            magnets = core_magnet.extract_magnets(self.magnet_text.get(1.0, tk.END).strip())
+        if magnets:
+            self.root.clipboard_clear()
+            self.root.clipboard_append("\n".join(magnets))
+            self._log("[磁力] 已复制 {} 条磁力链接到剪贴板".format(len(magnets)))
 
     def _gen_magnet_whitelist(self):
-        """遍历数据库所有记录，仅返回白名单演员的磁力链接。
-        优化：先在 SQL 层排除 performer 精确匹配黑名单的记录，再 Python 层精细过滤。
-        """
-        show_info = self.magnet_show_info.get()
-
+        """取出关注名单里演员的全部磁力链接（查询与过滤在 core.magnet.generate_whitelist）"""
+        self._lists.invalidate()  # 强制重新读取名单，保证刚加的关注立即生效
         try:
-            # 强制刷新缓存
-            self._refresh_list_cache()
-            self._list_cache_time = 0  # 强制下次也刷新
-
-            with db_conn() as con:
-                cur = con.cursor()
-
-                # SQL 层：排除 performer 精确在黑名单的记录 + 排除-UC
-                sql = (
-                    "SELECT numbers_name, performer, magnet, size, hot_num, film_name, mosaic "
-                    "FROM av WHERE local_path IS NULL AND grade IS NULL AND magnet IS NOT NULL "
-                    "AND numbers_name NOT LIKE '%%-UC' "
-                    "AND performer NOT IN (SELECT name FROM black_table)"
-                )
-                cur.execute(sql)
-                records = cur.fetchall()
-                cur.close()
-
-            self.magnet_text.delete(1.0, tk.END)
-            magnets_only = []
-            skipped_blacklist = 0
-            skipped_not_white = 0
-
-            for rec in records:
-                fanhao, performer, magnet, size, hot_num, film_name, mosaic = rec
-
-                # Python 层精细黑名单过滤（处理多演员字段）
-                if self._is_black(performer):
-                    skipped_blacklist += 1
-                    continue
-
-                # 白名单过滤
-                if not self._is_good(performer):
-                    skipped_not_white += 1
-                    continue
-
-                magnets_only.append(magnet)
-
-                if show_info:
-                    info_line = "{} | {} | {} | {} | 热度:{}".format(
-                        fanhao, performer, size, film_name[:25] if film_name else "", hot_num
-                    )
-                    self.magnet_text.insert(tk.END, magnet + "\n")
-                    self.magnet_text.insert(tk.END, "  >> " + info_line + "\n\n")
-                else:
-                    self.magnet_text.insert(tk.END, magnet + "\n")
-
-            # 保存纯磁力列表供复制用
-            self._magnets_list = magnets_only
-
+            rows, s = core_magnet.generate_whitelist(self._lists)
+            self._show_magnets(rows, self.magnet_show_info.get())
             self._log("[白名单磁力] 共 {} 条记录，黑名单过滤 {} 条，非白名单过滤 {} 条，最终 {} 条".format(
-                len(records), skipped_blacklist, skipped_not_white, len(magnets_only)))
-
+                s["fetched"], s["skipped_blacklist"], s["skipped_not_white"], s["final"]))
         except Exception as e:
             self._log("[白名单磁力] 生成失败：{}".format(e))
 
