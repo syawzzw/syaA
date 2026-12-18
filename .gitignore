@@ -42,3 +42,9 @@ overview.md
 test_performer.py
 test_performer_result.txt
 *.spec
+tmp_*.py
+
+# 本地备份（数据库 / 代码 / 配置），体积大且可重建，不入库
+*.db.bak*
+*.bak_*
+*.bak
