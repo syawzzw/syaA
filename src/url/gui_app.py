@@ -235,31 +235,31 @@ THEMES = {
         "log_bg": "#FBF8F2",
         "log_fg": "#231F1A",
         "separator": "#E2DACC",
-        "accent": "#B87514",       # 琥珀（亮色下用深一档保证可读）
+        "accent": "#A66912",       # 琥珀（压暗至白字 4.5:1 达标，WCAG AA）
         "accent_fg": "#FFFFFF",    # 琥珀实心填充上的文字
-        "accent_hover": "#CE8A28", # 主按钮悬停
+        "accent_hover": "#A06B1F", # 主按钮悬停
         "brand_bg": "#F3E7CE",     # 导航品牌小卡
-        "section_title": "#B87514",
+        "section_title": "#9F6511",
         "tag_black": "#B8433C",
         "tag_good": "#5F7A22",
-        "tag_none": "#8A8272",
+        "tag_none": "#787163",
         # ---- 语义色 ----
         "nav_bg": "#F5F0E6",
         "nav_fg": "#5B5343",
         "nav_active_bg": "#F3E4C6",
-        "nav_group_fg": "#A39A86",
+        "nav_group_fg": "#766D5A",
         "border": "#DFD7C6",
         "heading_bg": "#F3EEE3",
         "heading_fg": "#6B6250",
         "hover": "#F5EBD8",
         "muted": "#6E6553",
-        "danger": "#C04540",
+        "danger": "#B7413C",
         # ---- 文本三级：label / secondaryLabel / tertiaryLabel（对齐 HIG）----
         "secondary": "#554D3F",   # 次级文本：页头说明、卡片副标题（比 muted 更靠近正文）
         # ---- 语义状态色（表格 / 文本区 tag 用，随主题切换）----
         "ok": "#5F7A22",
-        "ok2": "#7A8F2E",        # 次一档的"好"（评分 80-89 段）
-        "warn": "#B07000",
+        "ok2": "#687A27",        # 次一档的"好"（评分 80-89 段）
+        "warn": "#9E6500",
         "bad": "#B8433C",
         "info": "#2A6FA8",
     },
@@ -287,7 +287,7 @@ THEMES = {
         "nav_bg": "#181410",
         "nav_fg": "#C4B79F",
         "nav_active_bg": "#33270F",   # 琥珀 tint
-        "nav_group_fg": "#7A6E58",
+        "nav_group_fg": "#8A7D64",
         "border": "#2E2619",
         "heading_bg": "#231D15",
         "heading_fg": "#C9BCA4",
@@ -1311,7 +1311,8 @@ class _SideNav(tk.Frame):
         bar = tk.Frame(row, width=_px(3), bd=0, highlightthickness=0)
         bar.pack(side=tk.LEFT, fill=tk.Y)
         label = tk.Label(row, text=name, anchor="w", padx=10, pady=6,
-                         font=(UI_FONT, UI_FONT_SIZE), cursor="hand2")
+                         font=(UI_FONT, UI_FONT_SIZE), cursor="hand2",
+                         takefocus=1)   # 进入 Tab 序列，纯键盘可切换页面
         label.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         for w in (row, label):
@@ -1319,11 +1320,46 @@ class _SideNav(tk.Frame):
         label.bind("<Enter>", lambda e, n=name: self._hover(n, True))
         label.bind("<Leave>", lambda e, n=name: self._hover(n, False))
 
+        # ---- 键盘可达性（HIG：仅用键盘即可导览 App）----
+        label.bind("<Return>", lambda e, n=name: self.select(n))
+        label.bind("<space>", lambda e, n=name: self.select(n))
+        label.bind("<Down>", lambda e, n=name: self._move_focus(n, +1))
+        label.bind("<Up>", lambda e, n=name: self._move_focus(n, -1))
+        # 焦点必须有可见指示，否则键盘用户不知道当前在哪一项
+        label.bind("<FocusIn>", lambda e, n=name: self._focus_ring(n, True))
+        label.bind("<FocusOut>", lambda e, n=name: self._focus_ring(n, False))
+
         self._items[name] = {"row": row, "bar": bar, "label": label}
         if self._current is None:
             self.select(name)
         else:
             self.repaint()
+
+    def _move_focus(self, name, delta):
+        """方向键在导航项之间移动焦点"""
+        names = list(self._items.keys())
+        if name not in names:
+            return "break"
+        i = (names.index(name) + delta) % len(names)
+        try:
+            self._items[names[i]]["label"].focus_set()
+        except Exception:
+            pass
+        return "break"
+
+    def _focus_ring(self, name, focused):
+        """键盘焦点环：1px accent 描边，与鼠标悬停底色区分开"""
+        item = self._items.get(name)
+        if not item:
+            return
+        c = self.colors
+        try:
+            item["label"].configure(
+                highlightthickness=1 if focused else 0,
+                highlightbackground=c["accent"],
+                highlightcolor=c["accent"])
+        except Exception:
+            pass
 
     def _hover(self, name, entering):
         if name == self._current:
@@ -1365,7 +1401,10 @@ class _SideNav(tk.Frame):
             item["row"].configure(bg=bg)
             item["bar"].configure(bg=c["accent"] if active else bg)
             item["label"].configure(bg=bg,
-                                    fg=c["accent"] if active else c["nav_fg"],
+                                    # 选中态用正文色而非 accent：与 macOS 侧边栏一致，
+                                    # 选中由左侧 accent 竖条 + 底色 tint + 加粗共同表达，
+                                    # accent 作小字色在亮色下只有 2.99:1
+                                    fg=c["fg"] if active else c["nav_fg"],
                                     font=(UI_FONT, UI_FONT_SIZE, "bold" if active else "normal"))
 
 
@@ -1693,11 +1732,28 @@ class _ProgressRow(ttk.Frame):
         super().__init__(master)
         self.bar = ttk.Progressbar(self, orient=tk.HORIZONTAL, mode="determinate",
                                    length=_px(bar_length), maximum=100, value=0)
-        self.bar.pack(side=tk.LEFT)
         self.label = ttk.Label(self, text="", style="Hint.TLabel")
-        self.label.pack(side=tk.LEFT, padx=(10, 0))
         self._seq = -1
         self._animating = False
+        self._shown = True
+        self.bar.pack(side=tk.LEFT)
+        self.label.pack(side=tk.LEFT, padx=(10, 0))
+
+    def _set_visible(self, visible):
+        """HIG：进度指示符是瞬态的，仅在操作进行时显示，完成后消失。
+
+        空闲时把进度条与文字都 pack_forget，外层 Frame 高度随之塌成 0，
+        不会在页面上常年挂一条空槽。
+        """
+        if visible == self._shown:
+            return
+        self._shown = visible
+        if visible:
+            self.bar.pack(side=tk.LEFT)
+            self.label.pack(side=tk.LEFT, padx=(10, 0))
+        else:
+            self.bar.pack_forget()
+            self.label.pack_forget()
 
     def _to_determinate(self):
         if self._animating:
@@ -1728,7 +1784,10 @@ class _ProgressRow(ttk.Frame):
                 self._to_determinate()
                 self.bar["value"] = 0
                 self.label.configure(text="")
+            self._set_visible(False)
             return
+
+        self._set_visible(True)
 
         if phase == "done":
             if changed:
@@ -1979,7 +2038,7 @@ class SyaApp:
                   foreground=[("disabled", c["muted"])])
 
         style.configure("Danger.TButton", background=c["button_bg"], foreground=c["danger"],
-                        bordercolor=c["border"], relief="flat", padding=(10, 5))
+                        bordercolor=c["border"], relief="flat", padding=_px((10, 5)))
         style.map("Danger.TButton",
                   background=[("active", c["danger"])],
                   foreground=[("active", "#FFFFFF"), ("disabled", c["muted"])])
@@ -2280,6 +2339,20 @@ class SyaApp:
                 except Exception:
                     pass
 
+    def _set_placeholder(self, widget, text):
+        """给空的结果区放一行占位提示。
+
+        HIG 渐进显示 / 可感知性：空态不该是一整块空白，用户需要知道下一步点哪里。
+        各结果区的写入路径都会先 delete(1.0, END)，所以占位只在初始空态出现。
+        """
+        try:
+            widget.tag_configure("_placeholder",
+                                 foreground=self.theme_colors["muted"],
+                                 font=(MONO_FONT, MONO_FONT_SIZE))
+            widget.insert(tk.END, text, "_placeholder")
+        except Exception:
+            pass
+
     def _style_status_tags(self):
         """把各页面表格 / 文本区的状态 tag 统一刷成当前主题的语义色。
 
@@ -2320,6 +2393,12 @@ class SyaApp:
         w = getattr(self, "db_result", None)
         if w is not None:
             cfg(w, "sep", c["separator"])
+
+        # 空态占位行（各结果区共用一个 tag）
+        for name in ("crawl_result", "vid_info", "magnet_text", "db_result", "book_result"):
+            w = getattr(self, name, None)
+            if w is not None:
+                cfg(w, "_placeholder", c["muted"])
 
     def _apply_treeview_hover(self, root_widget=None):
         """表格悬停高亮：没有 zebra 也能看出当前行"""
@@ -2688,6 +2767,7 @@ class SyaApp:
         self.crawl_result = scrolledtext.ScrolledText(
             res_card.body, height=3, font=(MONO_FONT, MONO_FONT_SMALL))
         self.crawl_result.pack(fill=tk.BOTH, expand=True)
+        self._set_placeholder(self.crawl_result, "点「开始爬取」后，统计与结果会显示在这里")
 
     def _browse_cookie(self):
         path = filedialog.askopenfilename(
@@ -4999,12 +5079,13 @@ function doSearch() {{
         self.vid_grade_combo = ttk.Combobox(sf, width=5, values=[str(i) for i in range(10, 110, 10)])
         self.vid_grade_combo.set("60")
         self.vid_grade_combo.pack(side=tk.LEFT, padx=2)
-        ttk.Button(sf, text="评分", command=self._grade_video).pack(side=tk.LEFT, padx=2)
+        ttk.Button(sf, text="评分", command=self._grade_video).pack(side=tk.LEFT, padx=4)
 
         # ── 删除 + 撤销 ──
         row_del = ttk.Frame(left)
         row_del.pack(fill=tk.X, pady=1)
-        ttk.Button(row_del, text="删除视频", command=self._delete_video).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0,2))
+        # 删除 / 撤销并排且都会撑满整行，间隙太窄容易误点（会丢数据的那个）
+        ttk.Button(row_del, text="删除视频", command=self._delete_video).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 6))
         self.btn_undo = ttk.Button(row_del, text="↩撤销", command=self._undo_last_action)
         self.btn_undo.pack(side=tk.LEFT, expand=True, fill=tk.X)
         self.undo_status = tk.StringVar(value="")
@@ -5054,6 +5135,10 @@ function doSearch() {{
         # 文字信息区
         self.vid_info = scrolledtext.ScrolledText(right, font=(MONO_FONT, MONO_FONT_SIZE), height=12)
         self.vid_info.pack(fill=tk.BOTH, expand=True)
+        self._set_placeholder(
+            self.vid_info,
+            "点「随机NoZZZ」或「随机All」抽一个视频\n"
+            "也可以在上方搜索框输入番号 / 演员后回车")
 
     def _load_video_from_record(self, rec):
         """从数据库查询结果 rec（tuple）加载到 self.cur_video，消除重复赋值代码。
@@ -5613,6 +5698,7 @@ function doSearch() {{
         # 结果区
         self.magnet_text = scrolledtext.ScrolledText(tab, font=(MONO_FONT, MONO_FONT_SIZE))
         self.magnet_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+        self._set_placeholder(self.magnet_text, "点「生成磁力」后，磁力链接会显示在这里")
 
     def _gen_magnet(self):
         try:
@@ -5869,6 +5955,7 @@ function doSearch() {{
 
         self.db_result = scrolledtext.ScrolledText(tab, font=(MONO_FONT, MONO_FONT_SIZE))
         self.db_result.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+        self._set_placeholder(self.db_result, "点「查看统计」生成数据库仪表盘")
 
     def _run_in_thread(self, func):
         """在子线程中运行函数，避免阻塞 UI"""
@@ -6128,6 +6215,14 @@ function doSearch() {{
             self._log("校验失败：{}".format(e))
 
     def _run_clean_db(self):
+        # HIG：难以恢复的操作必须二次确认，并说清影响范围
+        if not messagebox.askyesno(
+                "确认清理无效路径",
+                "将扫描所有带本地路径的记录，把磁盘上已不存在的文件路径清空。\n\n"
+                "影响：这些记录会失去本地路径，重新下载后才能恢复关联。\n"
+                "此操作直接修改数据库，不可撤销。\n\n确定继续？"):
+            self._log("已取消：清理无效路径")
+            return
         self._log("开始清理无效路径...")
         self._run_in_thread(self._clean_db_worker)
 
@@ -6154,6 +6249,14 @@ function doSearch() {{
             self._log("清理失败：{}".format(e))
 
     def _run_only_one(self):
+        # HIG：难以恢复的操作必须二次确认，并说清影响范围
+        if not messagebox.askyesno(
+                "确认去重无码版本",
+                "将扫描所有「无码」记录，同一番号只保留一条，其余标记为重复。\n\n"
+                "影响：被标记的记录会失去本地路径关联，需要重新下载。\n"
+                "此操作直接修改数据库，不可撤销。\n\n确定继续？"):
+            self._log("已取消：去重无码版本")
+            return
         self._log("开始去重无码版本...")
         self._run_in_thread(self._only_one_worker)
 
@@ -6915,7 +7018,7 @@ function doSearch() {{
         self.flatten_path = ttk.Entry(row1, width=50)
         self.flatten_path.insert(0, self.config.get("flatten_path", ""))
         self.flatten_path.pack(side=tk.LEFT, padx=4)
-        ttk.Button(row1, text="浏览...", command=self._browse_flatten_path).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row1, text="浏览...", command=self._browse_flatten_path).pack(side=tk.LEFT, padx=4)
 
         row2 = ttk.Frame(tab)
         row2.pack(fill=tk.X, padx=10, pady=2)
@@ -7255,7 +7358,7 @@ function doSearch() {{
         self.rename_path = ttk.Entry(row1, width=58)
         self.rename_path.insert(0, self.config.get("rename_path", ""))
         self.rename_path.pack(side=tk.LEFT, padx=4)
-        ttk.Button(row1, text="浏览...", command=self._browse_rename_path).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row1, text="浏览...", command=self._browse_rename_path).pack(side=tk.LEFT, padx=4)
         ttk.Label(row1, text="(只扫描该目录第一层文件)").pack(side=tk.LEFT, padx=4)
 
         row2 = ttk.Frame(tab)
@@ -7264,7 +7367,7 @@ function doSearch() {{
         self.rename_only_gps = tk.BooleanVar(value=False)
         ttk.Checkbutton(row2, text="只处理有GPS的文件", variable=self.rename_only_gps).pack(side=tk.LEFT)
         ttk.Button(row2, text="预览方案", command=self._on_rename_preview).pack(side=tk.LEFT, padx=(10, 2))
-        ttk.Button(row2, text="执行重命名", command=self._on_rename_execute).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row2, text="执行重命名", command=self._on_rename_execute).pack(side=tk.LEFT, padx=4)
         self.rename_status = ttk.Label(row2, text="就绪")
         self.rename_status.pack(side=tk.LEFT, padx=10)
 
@@ -7456,7 +7559,7 @@ function doSearch() {{
         self.bili_save_dir = ttk.Entry(row2, width=52)
         self.bili_save_dir.insert(0, self.config.get("bili_save_dir", os.path.join(os.path.expanduser("~"), "Downloads", "bilibili")))
         self.bili_save_dir.pack(side=tk.LEFT, padx=4)
-        ttk.Button(row2, text="浏览...", command=self._browse_bili_dir).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row2, text="浏览...", command=self._browse_bili_dir).pack(side=tk.LEFT, padx=4)
 
         row3 = ttk.Frame(tab)
         row3.pack(fill=tk.X, padx=10, pady=2)
@@ -7610,7 +7713,7 @@ function doSearch() {{
         self.douyin_save_dir = ttk.Entry(row2, width=52)
         self.douyin_save_dir.insert(0, self.config.get("douyin_save_dir", os.path.join(os.path.expanduser("~"), "Downloads", "抖音视频")))
         self.douyin_save_dir.pack(side=tk.LEFT, padx=4)
-        ttk.Button(row2, text="浏览...", command=self._browse_douyin_dir).pack(side=tk.LEFT, padx=2)
+        ttk.Button(row2, text="浏览...", command=self._browse_douyin_dir).pack(side=tk.LEFT, padx=4)
 
         ttk.Label(row2, text="数量:").pack(side=tk.LEFT, padx=(10, 2))
         self.douyin_count = ttk.Entry(row2, width=6)
@@ -8788,6 +8891,7 @@ a:hover {{ text-decoration: underline; }}
 
         self.book_result = scrolledtext.ScrolledText(tab, font=(MONO_FONT, MONO_FONT_SIZE))
         self.book_result.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
+        self._set_placeholder(self.book_result, "点「开始爬取」后，小说下载进度会显示在这里")
 
     def _start_book(self):
         try:
