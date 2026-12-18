@@ -254,6 +254,14 @@ THEMES = {
         "hover": "#F5EBD8",
         "muted": "#6E6553",
         "danger": "#C04540",
+        # ---- 文本三级：label / secondaryLabel / tertiaryLabel（对齐 HIG）----
+        "secondary": "#554D3F",   # 次级文本：页头说明、卡片副标题（比 muted 更靠近正文）
+        # ---- 语义状态色（表格 / 文本区 tag 用，随主题切换）----
+        "ok": "#5F7A22",
+        "ok2": "#7A8F2E",        # 次一档的"好"（评分 80-89 段）
+        "warn": "#B07000",
+        "bad": "#B8433C",
+        "info": "#2A6FA8",
     },
     "dark": {
         "bg": "#14100D",           # 外壳暖炭黑
@@ -286,6 +294,14 @@ THEMES = {
         "hover": "#241D13",
         "muted": "#9C9078",
         "danger": "#E5695E",
+        # ---- 文本三级：label / secondaryLabel / tertiaryLabel（对齐 HIG）----
+        "secondary": "#C4B79F",   # 次级文本：页头说明、卡片副标题（比 muted 更靠近正文）
+        # ---- 语义状态色（表格 / 文本区 tag 用，随主题切换）----
+        "ok": "#9CB567",
+        "ok2": "#7E9A4E",        # 次一档的"好"（评分 80-89 段）
+        "warn": "#E8A33D",
+        "bad": "#E5695E",
+        "info": "#6FA8DC",
     },
 }
 
@@ -293,8 +309,13 @@ THEMES = {
 #  UI 设计令牌（统一字体 / 间距，避免散落的魔法数字）
 # ============================================================
 UI_FONT = "Microsoft YaHei UI"   # 界面文字（含中文）；启动时自动升级为 MiSans
-UI_FONT_SIZE = 9                # pt：字体按 point 计，DPI 感知后 Tk scaling 会自动放大
+# 字号分层（对齐 Apple HIG：macOS 正文 13pt / 最小 10pt，本工具信息密度高，取 10/9/14 三档）
+UI_FONT_SIZE = 10               # 正文 / 按钮 / 表格 / 输入
+UI_FONT_SMALL = 9               # 辅助说明、分组标题、提示（不低于 9pt，避免高分屏下发虚）
+UI_FONT_TITLE = 14              # 页头标题
 MONO_FONT = "Consolas"           # 番号 / 磁力 / 路径 / 日志
+MONO_FONT_SIZE = 10             # 等宽正文
+MONO_FONT_SMALL = 9             # 等宽辅助
 PAD_ROW = _px(8)                 # 同一区块内行间距
 PAD_SECTION = _px(12)            # 区块与区块之间
 NAV_WIDTH = _px(176)             # 左侧导航宽度
@@ -1271,16 +1292,16 @@ class _SideNav(tk.Frame):
         self._brand_box.pack(side=tk.LEFT, fill=tk.X, expand=True,
                              padx=(10, 10), pady=(6, 6))
         self._brand_title = tk.Label(self._brand_box, text="syaA", anchor="w",
-                                     font=(UI_FONT, 13, "bold"))
+                                     font=(UI_FONT, UI_FONT_TITLE, "bold"))
         self._brand_title.pack(fill=tk.X)
         self._brand_desc = tk.Label(self._brand_box, text="本地媒体工具箱", anchor="w",
-                                    font=(UI_FONT, 8))
+                                    font=(UI_FONT, UI_FONT_SMALL))
         self._brand_desc.pack(fill=tk.X)
 
     def add(self, name, group="其他"):
         """追加一个导航项；group 变化时自动插入分组标题"""
         if group != self._last_group:
-            header = tk.Label(self._list, text=group, anchor="w", font=(UI_FONT, 8))
+            header = tk.Label(self._list, text=group, anchor="w", font=(UI_FONT, UI_FONT_SMALL))
             header.pack(fill=tk.X, padx=18, pady=(10, 2))
             self._headers.append(header)
             self._last_group = group
@@ -1290,7 +1311,7 @@ class _SideNav(tk.Frame):
         bar = tk.Frame(row, width=_px(3), bd=0, highlightthickness=0)
         bar.pack(side=tk.LEFT, fill=tk.Y)
         label = tk.Label(row, text=name, anchor="w", padx=10, pady=6,
-                         font=(UI_FONT, 9), cursor="hand2")
+                         font=(UI_FONT, UI_FONT_SIZE), cursor="hand2")
         label.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         for w in (row, label):
@@ -1345,7 +1366,7 @@ class _SideNav(tk.Frame):
             item["bar"].configure(bg=c["accent"] if active else bg)
             item["label"].configure(bg=bg,
                                     fg=c["accent"] if active else c["nav_fg"],
-                                    font=(UI_FONT, 9, "bold" if active else "normal"))
+                                    font=(UI_FONT, UI_FONT_SIZE, "bold" if active else "normal"))
 
 
 # ============================================================
@@ -1378,7 +1399,7 @@ class _PageHost(ttk.Frame):
         header = tk.Frame(tab, bg=self.colors["frame_bg"])
         title = tk.Label(header, text=name, anchor="w",
                          bg=self.colors["frame_bg"], fg=self.colors["fg"],
-                         font=(UI_FONT, 13, "bold"))
+                         font=(UI_FONT, UI_FONT_TITLE, "bold"))
         title.pack(fill=tk.X)
         # 标题下的 accent 短下划线：页头与正文的视觉分隔锚点
         uline = tk.Frame(header, height=_px(2), width=_px(28), bd=0, highlightthickness=0,
@@ -1386,8 +1407,8 @@ class _PageHost(ttk.Frame):
         uline.pack(anchor="w", pady=(3, 0))
         uline.pack_propagate(False)
         sub = tk.Label(header, text=desc, anchor="w",
-                       bg=self.colors["frame_bg"], fg=self.colors["muted"],
-                       font=(UI_FONT, 9))
+                       bg=self.colors["frame_bg"], fg=self.colors["secondary"],
+                       font=(UI_FONT, UI_FONT_SMALL))
         sub.pack(fill=tk.X, pady=(2, 0))
         header.pack(fill=tk.X, padx=10, pady=(10, 8))
 
@@ -1414,7 +1435,7 @@ class _PageHost(ttk.Frame):
             header, title, sub, uline = self._headers[name]
             header.configure(bg=colors["frame_bg"])
             title.configure(bg=colors["frame_bg"], fg=colors["fg"])
-            sub.configure(bg=colors["frame_bg"], fg=colors["muted"])
+            sub.configure(bg=colors["frame_bg"], fg=colors["secondary"])
             uline.configure(bg=colors["accent"])
 
 
@@ -1457,7 +1478,7 @@ class _Card(tk.Frame):
         self._sub = None
         if sub:
             self._sub = tk.Label(self._header, text=sub, anchor="e", bg=c["frame_bg"],
-                                 fg=c["muted"], font=(UI_FONT, 8))
+                                 fg=c["secondary"], font=(UI_FONT, UI_FONT_SMALL))
             self._sub.pack(side=tk.RIGHT)
 
         self._sep = tk.Frame(self, height=_px(1), bd=0, highlightthickness=0,
@@ -1495,7 +1516,7 @@ class _Card(tk.Frame):
                 card._tick.configure(bg=colors["accent"])
                 card._title.configure(bg=colors["frame_bg"], fg=colors["fg"])
                 if card._sub is not None:
-                    card._sub.configure(bg=colors["frame_bg"], fg=colors["muted"])
+                    card._sub.configure(bg=colors["frame_bg"], fg=colors["secondary"])
                 card._sep.configure(bg=colors["border"])
                 card.body.configure(bg=colors["frame_bg"])
             except tk.TclError:
@@ -1607,6 +1628,9 @@ class _BtnBar(ttk.Frame):
         b = ttk.Button(parent, text=text, command=command)
         if style:
             b.configure(style=style)
+            if style == "Accent.TButton":
+                # 显式声明的主操作：分组去重时优先保留，不被自动推断的按钮抢走
+                b._sya_explicit_primary = True
         b.pack(side=tk.LEFT, padx=padx)
         return b
 
@@ -1926,12 +1950,15 @@ class SyaApp:
         style.configure("TLabel", background=c["frame_bg"], foreground=c["fg"])
         style.configure("Muted.TLabel", background=c["frame_bg"],
                         foreground=c["muted"], font=(UI_FONT, UI_FONT_SIZE))
+        # 次级文本：比 muted 更靠近正文，用于页头说明 / 卡片副标题
+        style.configure("Secondary.TLabel", background=c["frame_bg"],
+                        foreground=c["secondary"], font=(UI_FONT, UI_FONT_SMALL))
         style.configure("PageTitle.TLabel", background=c["bg"],
-                        foreground=c["fg"], font=(UI_FONT, 13, "bold"))
+                        foreground=c["fg"], font=(UI_FONT, UI_FONT_TITLE, "bold"))
         style.configure("PageDesc.TLabel", background=c["bg"],
-                        foreground=c["muted"], font=(UI_FONT, 9))
+                        foreground=c["secondary"], font=(UI_FONT, UI_FONT_SMALL))
         style.configure("Hint.TLabel", background=c["frame_bg"],
-                        foreground=c["muted"], font=(UI_FONT, 8))
+                        foreground=c["muted"], font=(UI_FONT, UI_FONT_SMALL))
         style.configure("Mono.TLabel", background=c["frame_bg"],
                         foreground=c["fg"], font=(MONO_FONT, UI_FONT_SIZE))
 
@@ -1985,7 +2012,16 @@ class SyaApp:
         style.configure("Treeview",
                         background=c["frame_bg"], fieldbackground=c["frame_bg"],
                         foreground=c["fg"], rowheight=_px(26), borderwidth=0,
+                        bordercolor=c["border"], lightcolor=c["frame_bg"],
+                        darkcolor=c["frame_bg"],
                         font=(UI_FONT, UI_FONT_SIZE))
+        # clam 主题的 Treeview 外框由 field 元素绘制，不配 bordercolor 会漏出近白色描边
+        try:
+            style.configure("Treeview.field", bordercolor=c["border"],
+                            lightcolor=c["frame_bg"], darkcolor=c["frame_bg"],
+                            fieldbackground=c["frame_bg"])
+        except tk.TclError:
+            pass
         style.map("Treeview",
                   background=[("selected", c["accent"])],
                   foreground=[("selected", c["accent_fg"])])
@@ -2040,19 +2076,8 @@ class SyaApp:
         c = self.theme_colors
         self._polish_widgets()
 
-        # 更新视频标签样式
-        if hasattr(self, "vid_info"):
-            self.vid_info.tag_configure("section_title", foreground=c["section_title"],
-                                        font=(MONO_FONT, 10, "bold"))
-            self.vid_info.tag_configure("tag_black", foreground=c["tag_black"],
-                                        font=(MONO_FONT, 10, "bold"))
-            self.vid_info.tag_configure("tag_good", foreground=c["tag_good"],
-                                        font=(MONO_FONT, 10, "bold"))
-            self.vid_info.tag_configure("tag_none", foreground=c["tag_none"],
-                                        font=(MONO_FONT, 10))
-            self.vid_info.tag_configure("sep", foreground=c["separator"])
-            self.vid_info.tag_configure("extra_msg", foreground="#CC6600",
-                                        font=(MONO_FONT, 10, "bold"))
+        # 表格 / 文本区的状态 tag 统一跟随主题语义色
+        self._style_status_tags()
 
         self._log("[主题] 切换为{}主题".format("暗色" if self.current_theme == "dark" else "亮色"))
         self._save_config_now("切换主题")
@@ -2180,6 +2205,9 @@ class SyaApp:
         "↩撤销": "Ghost.TButton",
         "停止": "Danger.TButton",
         "清空": "Danger.TButton",
+        # 同组里已有「开始爬取」作主操作，这两个是并列的批量/增量入口，降为次按钮
+        "全站爬取": "TButton",
+        "更新小说": "TButton",
     }
     _BTN_DANGER_HINTS = ("删除", "清理", "去重", "移除", "停止")
     _BTN_PRIMARY_HINTS = ("开始", "爬取", "生成磁力", "执行", "预览", "方案", "一键整理",
@@ -2197,17 +2225,101 @@ class SyaApp:
             return "Accent.TButton"
         return "TButton"
 
+    def _btn_group_key(self, w):
+        """按钮所属的"操作组"：最近的 _Card，其次所在页面（_PageHost 的直接子容器）。
+
+        HIG：强调色只用于主操作，一张卡片 / 一个页面里只应有一个视觉落点，
+        所以按组去重，而不是按单个按钮文案各自判断。
+        """
+        direct = w.master
+        p = direct
+        while p is not None:
+            if isinstance(p, _Card):
+                return id(p)
+            m = getattr(p, "master", None)
+            if isinstance(m, _PageHost):
+                return id(p)
+            p = m
+        return id(direct)
+
     def _apply_button_hierarchy(self, root_widget=None):
-        """给窗口内所有按钮套用层级样式（单一规则，新增页面自动生效）"""
+        """给窗口内所有按钮套用层级样式（单一规则，新增页面自动生效）
+
+        每组只保留一个 Accent 主操作：显式 primary() 优先，其次按创建顺序取第一个
+        文案命中主操作词的按钮；同组其余候选降级为普通按钮。
+        """
         root_widget = root_widget or self.root
+        groups = {}
         for w in self._walk_widgets(root_widget):
             if isinstance(w, ttk.Button):
+                groups.setdefault(self._btn_group_key(w), []).append(w)
+
+        for btns in groups.values():
+            primary = None
+            for b in btns:                       # 1) 显式声明的主操作优先
+                if getattr(b, "_sya_explicit_primary", False):
+                    primary = b
+                    break
+            if primary is None:                  # 2) 否则取组内第一个命中主操作词的
+                for b in btns:
+                    try:
+                        if self._style_for_button(b.cget("text")) == "Accent.TButton":
+                            primary = b
+                            break
+                    except Exception:
+                        continue
+            for b in btns:
                 try:
-                    style = self._style_for_button(w.cget("text"))
+                    style = self._style_for_button(b.cget("text"))
+                    if b is primary:
+                        style = "Accent.TButton"
+                    elif style == "Accent.TButton":
+                        style = "TButton"
                     if style != "TButton":
-                        w.configure(style=style)
+                        b.configure(style=style)
                 except Exception:
                     pass
+
+    def _style_status_tags(self):
+        """把各页面表格 / 文本区的状态 tag 统一刷成当前主题的语义色。
+
+        HIG：语义色不得硬编码，亮/暗两套都要给足对比度；同一颜色不能表达不同含义。
+        状态列本身已带文字（等待/完成/失败/跳过），颜色只做辅助，不单独承载信息。
+        """
+        c = self.theme_colors
+
+        def cfg(widget, tag, color, bold=False):
+            try:
+                if bold:
+                    widget.tag_configure(tag, foreground=color,
+                                         font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+                else:
+                    widget.tag_configure(tag, foreground=color)
+            except Exception:
+                pass
+
+        # 照片重命名：等待 / 完成 / 失败 / 跳过
+        w = getattr(self, "rename_tree", None)
+        if w is not None:
+            for tag, key in (("wait", "muted"), ("done", "ok"), ("fail", "bad"),
+                             ("skip", "warn"), ("empty", "muted")):
+                cfg(w, tag, c[key])
+
+        # 播放视频：信息区 tag
+        w = getattr(self, "vid_info", None)
+        if w is not None:
+            cfg(w, "section_title", c["section_title"], True)
+            cfg(w, "tag_black", c["tag_black"], True)
+            cfg(w, "tag_good", c["tag_good"], True)
+            cfg(w, "tag_none", c["tag_none"])
+            cfg(w, "sep", c["separator"])
+            cfg(w, "extra_msg", c["warn"], True)
+            cfg(w, "pgrade_below60", c["bad"], True)
+
+        # 数据库管理：分隔线
+        w = getattr(self, "db_result", None)
+        if w is not None:
+            cfg(w, "sep", c["separator"])
 
     def _apply_treeview_hover(self, root_widget=None):
         """表格悬停高亮：没有 zebra 也能看出当前行"""
@@ -2319,6 +2431,7 @@ class SyaApp:
         self._apply_treeview_hover()
         self._swap_scrollbars()
         self._polish_widgets()
+        self._style_status_tags()
 
     def _build_ui(self):
         # ---- 外壳：左导航 + 右内容区 ----
@@ -2358,7 +2471,7 @@ class SyaApp:
         # 自然高度向上传播，日志区若默认折叠或后 pack，爬取时就"看不到日志"。
         # 折叠按钮仍保留，用户可自行收起。[FIX 2026-11-09]
         self.log_text = scrolledtext.ScrolledText(self._log_body, height=3, state=tk.DISABLED,
-                                                   font=(MONO_FONT, 9), relief=tk.FLAT,
+                                                   font=(MONO_FONT, MONO_FONT_SMALL), relief=tk.FLAT,
                                                    borderwidth=0)
         self.log_text.pack(fill=tk.BOTH, expand=True)
         self._log_collapsed = False
@@ -2408,13 +2521,16 @@ class SyaApp:
         # 左侧：当前视频信息
         ttk.Label(bar, textvariable=self._sb_video, anchor=tk.W,
                   font=(UI_FONT, UI_FONT_SIZE)).pack(side=tk.LEFT, padx=(10, 6))
-        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=2)
 
-        # 中部：演员标签状态
-        self._sb_tag_label = ttk.Label(bar, textvariable=self._sb_tag, anchor=tk.W,
+        # 中部：分隔线 + 演员标签状态（整体一个容器，标签为空时整体隐藏，
+        # 否则会留下两条孤立分隔线显示成 "当前: 无 | |"）
+        self._sb_mid = ttk.Frame(bar)
+        self._sb_mid.pack(side=tk.LEFT)
+        ttk.Separator(self._sb_mid, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=2)
+        self._sb_tag_label = ttk.Label(self._sb_mid, textvariable=self._sb_tag, anchor=tk.W,
                                         font=(UI_FONT, UI_FONT_SIZE, "bold"))
         self._sb_tag_label.pack(side=tk.LEFT, padx=(4, 2))
-        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=2)
+        ttk.Separator(self._sb_mid, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=2)
 
         # 右侧：全局统计
         ttk.Label(bar, textvariable=self._sb_stats, anchor=tk.E,
@@ -2437,31 +2553,42 @@ class SyaApp:
         else:
             self._sb_video.set("当前: 无")
 
-        # 演员标签
+        # 演员标签（颜色跟随主题语义色）
+        _c = self.theme_colors
         if v.get("performer"):
             if judge_performer(v["performer"]):
                 self._sb_tag.set("⚠ 黑名单")
-                # 使用红色前景
                 try:
-                    self._sb_tag_label.configure(foreground="#CC3333")
+                    self._sb_tag_label.configure(foreground=_c["bad"])
                 except Exception:
                     pass
             elif judge_performer_is_good(v["performer"]):
                 self._sb_tag.set("★ 关注")
                 try:
-                    self._sb_tag_label.configure(foreground="#00AA00")
+                    self._sb_tag_label.configure(foreground=_c["ok"])
                 except Exception:
                     pass
             else:
                 self._sb_tag.set("○ 无标签")
                 try:
-                    self._sb_tag_label.configure(foreground="#888888")
+                    self._sb_tag_label.configure(foreground=_c["muted"])
                 except Exception:
                     pass
         else:
             self._sb_tag.set("")
             try:
-                self._sb_tag_label.configure(foreground=self.theme_colors.get("fg", "#000000"))
+                self._sb_tag_label.configure(foreground=_c["fg"])
+            except Exception:
+                pass
+
+        # 标签为空时整段隐藏，避免留下两条孤立分隔线
+        mid = getattr(self, "_sb_mid", None)
+        if mid is not None:
+            try:
+                if self._sb_tag.get():
+                    mid.pack(side=tk.LEFT)
+                else:
+                    mid.pack_forget()
             except Exception:
                 pass
 
@@ -2559,7 +2686,7 @@ class SyaApp:
         ttk.Label(prog, textvariable=self.crawl_progress_label).pack(side=tk.LEFT)
 
         self.crawl_result = scrolledtext.ScrolledText(
-            res_card.body, height=3, font=(MONO_FONT, 9))
+            res_card.body, height=3, font=(MONO_FONT, MONO_FONT_SMALL))
         self.crawl_result.pack(fill=tk.BOTH, expand=True)
 
     def _browse_cookie(self):
@@ -4881,7 +5008,7 @@ function doSearch() {{
         self.btn_undo = ttk.Button(row_del, text="↩撤销", command=self._undo_last_action)
         self.btn_undo.pack(side=tk.LEFT, expand=True, fill=tk.X)
         self.undo_status = tk.StringVar(value="")
-        ttk.Label(left, textvariable=self.undo_status, font=("Consolas", 8)).pack(anchor=tk.W, padx=4)
+        ttk.Label(left, textvariable=self.undo_status, font=(MONO_FONT, MONO_FONT_SMALL)).pack(anchor=tk.W, padx=4)
 
         ttk.Separator(left, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=4)
 
@@ -4912,7 +5039,7 @@ function doSearch() {{
 
         self.vid_search_result_label = tk.StringVar(value="")
         ttk.Label(left, textvariable=self.vid_search_result_label,
-                  font=("Consolas", 8)).pack(anchor=tk.W, padx=4)
+                  font=(MONO_FONT, MONO_FONT_SMALL)).pack(anchor=tk.W, padx=4)
 
         # ── 主题切换 ──
         theme_text = "◐ 暗色主题" if self.current_theme == "light" else "◑ 亮色主题"
@@ -4925,7 +5052,7 @@ function doSearch() {{
         right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=6)
 
         # 文字信息区
-        self.vid_info = scrolledtext.ScrolledText(right, font=("Consolas", 10), height=12)
+        self.vid_info = scrolledtext.ScrolledText(right, font=(MONO_FONT, MONO_FONT_SIZE), height=12)
         self.vid_info.pack(fill=tk.BOTH, expand=True)
 
     def _load_video_from_record(self, rec):
@@ -4950,13 +5077,14 @@ function doSearch() {{
         self.vid_info.config(state=tk.NORMAL)
         v = self.cur_video
 
-        # 区块标签样式
-        self.vid_info.tag_configure("section_title", foreground="#3366CC", font=("Consolas", 10, "bold"))
-        self.vid_info.tag_configure("tag_black", foreground="#CC3333", font=("Consolas", 10, "bold"))
-        self.vid_info.tag_configure("tag_good", foreground="#00AA00", font=("Consolas", 10, "bold"))
-        self.vid_info.tag_configure("tag_none", foreground="#888888", font=("Consolas", 10))
-        self.vid_info.tag_configure("sep", foreground="#AAAAAA")
-        self.vid_info.tag_configure("extra_msg", foreground="#CC6600", font=("Consolas", 10, "bold"))
+        # 区块标签样式（跟随主题语义色，切换主题时由 _style_status_tags 同步）
+        _c = self.theme_colors
+        self.vid_info.tag_configure("section_title", foreground=_c["section_title"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+        self.vid_info.tag_configure("tag_black", foreground=_c["tag_black"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+        self.vid_info.tag_configure("tag_good", foreground=_c["tag_good"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+        self.vid_info.tag_configure("tag_none", foreground=_c["tag_none"], font=(MONO_FONT, MONO_FONT_SIZE))
+        self.vid_info.tag_configure("sep", foreground=_c["separator"])
+        self.vid_info.tag_configure("extra_msg", foreground=_c["warn"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
 
         # ========== 区块1: 视频信息 ==========
         self.vid_info.insert(tk.END, "[ 视频信息 ]\n", "section_title")
@@ -5027,7 +5155,7 @@ function doSearch() {{
                         bar = "|" + "=" * bar_len
                         color = self._grade_color(band)
                         tag_name = "pgrade_{}".format(band)
-                        self.vid_info.tag_configure(tag_name, foreground=color, font=("Consolas", 10, "bold"))
+                        self.vid_info.tag_configure(tag_name, foreground=color, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
                         self.vid_info.insert(tk.END, "  {:>8s} ".format(label))
                         self.vid_info.insert(tk.END, bar, tag_name)
                         self.vid_info.insert(tk.END, " {}部\n".format(cnt))
@@ -5035,7 +5163,7 @@ function doSearch() {{
                         bar_len = max(1, int(below_60 / max_cnt * 20))
                         bar = "|" + "=" * bar_len
                         tag_name = "pgrade_below60"
-                        self.vid_info.tag_configure(tag_name, foreground="#CC3333", font=("Consolas", 10, "bold"))
+                        self.vid_info.tag_configure(tag_name, foreground=self.theme_colors["bad"], font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
                         self.vid_info.insert(tk.END, "  {:>8s} ".format("60分以下"))
                         self.vid_info.insert(tk.END, bar, tag_name)
                         self.vid_info.insert(tk.END, " {}部\n".format(below_60))
@@ -5083,7 +5211,7 @@ function doSearch() {{
                     bar = "|" + "=" * bar_len
                     color = self._grade_color(band)
                     tag_name = "ggrade_{}".format(band)
-                    self.vid_info.tag_configure(tag_name, foreground=color, font=("Consolas", 10, "bold"))
+                    self.vid_info.tag_configure(tag_name, foreground=color, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
                     self.vid_info.insert(tk.END, "  {:>8s} ".format(label))
                     self.vid_info.insert(tk.END, bar, tag_name)
                     self.vid_info.insert(tk.END, " {}部\n".format(cnt))
@@ -5098,17 +5226,17 @@ function doSearch() {{
         # 刷新状态栏
         self._refresh_statusbar()
 
-    @staticmethod
-    def _grade_color(band):
-        """评分段对应颜色：高分绿色，中分黄色，低分红色"""
+    def _grade_color(self, band):
+        """评分段对应颜色：高分绿色，中分黄色，低分红色（跟随主题语义色）"""
+        c = self.theme_colors
         if band >= 90:
-            return "#00AA00"
+            return c["ok"]
         elif band >= 80:
-            return "#66AA00"
+            return c["ok2"]
         elif band >= 70:
-            return "#CC9900"
+            return c["warn"]
         else:
-            return "#CC3333"
+            return c["bad"]
 
     def _rand_video(self, include_zzz):
         try:
@@ -5179,7 +5307,7 @@ function doSearch() {{
         self.vid_info.delete(1.0, tk.END)
         self.vid_info.config(state=tk.NORMAL)
         self.vid_info.tag_configure("section_title", foreground=self.theme_colors["section_title"],
-                                     font=("Consolas", 10, "bold"))
+                                     font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
         self.vid_info.insert(tk.END, "[ 搜索结果: {} ] 共{}条\n".format(keyword, len(results)), "section_title")
 
         for i, rec in enumerate(results[:30]):
@@ -5483,7 +5611,7 @@ function doSearch() {{
         ttk.Button(row3, text="清空", command=lambda: self.magnet_text.delete(1.0, tk.END)).pack(side=tk.LEFT, padx=4)
 
         # 结果区
-        self.magnet_text = scrolledtext.ScrolledText(tab, font=("Consolas", 10))
+        self.magnet_text = scrolledtext.ScrolledText(tab, font=(MONO_FONT, MONO_FONT_SIZE))
         self.magnet_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
 
     def _gen_magnet(self):
@@ -5739,7 +5867,7 @@ function doSearch() {{
         self.db_115_path.insert(0, self.config.get("db_115_path", "Z:/115open/Hp/"))
         self.db_115_path.pack(side=tk.LEFT, padx=4)
 
-        self.db_result = scrolledtext.ScrolledText(tab, font=("Consolas", 10))
+        self.db_result = scrolledtext.ScrolledText(tab, font=(MONO_FONT, MONO_FONT_SIZE))
         self.db_result.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
 
     def _run_in_thread(self, func):
@@ -6159,15 +6287,15 @@ function doSearch() {{
             bar_teal = "#1ABC9C"
 
             # 标题
-            self.db_result.tag_configure("title", foreground=title_fg, font=("Consolas", 12, "bold"))
-            self.db_result.tag_configure("subtitle", foreground=title_fg, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("bar_g", foreground=bar_good, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("bar_w", foreground=bar_warn, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("bar_b", foreground=bar_bad, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("bar_bl", foreground=bar_blue, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("bar_p", foreground=bar_purple, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("bar_t", foreground=bar_teal, font=("Consolas", 10, "bold"))
-            self.db_result.tag_configure("sep", foreground="#AAAAAA")
+            self.db_result.tag_configure("title", foreground=title_fg, font=(MONO_FONT, 12, "bold"))
+            self.db_result.tag_configure("subtitle", foreground=title_fg, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("bar_g", foreground=bar_good, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("bar_w", foreground=bar_warn, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("bar_b", foreground=bar_bad, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("bar_bl", foreground=bar_blue, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("bar_p", foreground=bar_purple, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("bar_t", foreground=bar_teal, font=(MONO_FONT, MONO_FONT_SIZE, "bold"))
+            self.db_result.tag_configure("sep", foreground=c["separator"])
 
             self.db_result.insert(tk.END, "╔══════════════════════════════════════╗\n", "title")
             self.db_result.insert(tk.END, "║       syaA 数据统计仪表盘           ║\n", "title")
@@ -6795,10 +6923,12 @@ function doSearch() {{
         ttk.Button(row2, text="方案预览", command=self._on_flatten_preview).pack(side=tk.LEFT, padx=4)
         ttk.Button(row2, text="方案执行", command=self._on_flatten_execute).pack(side=tk.LEFT, padx=4)
 
+        # 说明单独占一行：和按钮挤在同一行时，窗口稍窄就会被裁掉尾部
         ttk.Label(
-            row2,
+            tab,
             text="说明：目标目录下所有子目录的照片/视频移到顶层；重名自动加 _1 后缀；移完删除空目录；跳过白名单目录",
-        ).pack(side=tk.LEFT, padx=(10, 0))
+            style="Secondary.TLabel",
+        ).pack(fill=tk.X, padx=14, pady=(2, 0))
 
         # 实时进度：扫描/移动阶段逐个文件反馈，避免大目录长时间无响应
         self.flatten_prog = self._progress_attach("flatten", tab, bar_length=220)
@@ -6990,14 +7120,14 @@ function doSearch() {{
         )
         if top_cnt > 0:
             summary += " | 顶层已有 {} 个照片/视频保持不动".format(top_cnt)
-        ttk.Label(win, text=summary, wraplength=_px(950), font=("Microsoft YaHei", 10)).pack(
+        ttk.Label(win, text=summary, wraplength=_px(950), font=(UI_FONT, UI_FONT_SIZE)).pack(
             anchor=tk.W, padx=10, pady=8
         )
 
         text_frame = ttk.Frame(win)
         text_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
 
-        txt = tk.Text(text_frame, wrap=tk.NONE, font=("Consolas", 9))
+        txt = tk.Text(text_frame, wrap=tk.NONE, font=(MONO_FONT, MONO_FONT_SMALL))
         ys = ttk.Scrollbar(text_frame, orient=tk.VERTICAL, command=txt.yview)
         xs = ttk.Scrollbar(text_frame, orient=tk.HORIZONTAL, command=txt.xview)
         txt.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -7146,15 +7276,16 @@ function doSearch() {{
         frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(4, 8))
 
         cols = ("状态", "原文件名", "新文件名", "拍摄时间", "位置", "时间来源")
-        widths = (60, 180, 235, 120, 140, 90)
+        # 列总宽需小于表格可用宽度（1047 宽窗口下约 790），否则末列被挤、冒出横向滚动条
+        widths = (56, 172, 212, 112, 128, 96)
         self.rename_tree = ttk.Treeview(frame, columns=cols, show="headings")
         for c, w in zip(cols, widths):
             self.rename_tree.heading(c, text=c)
             self.rename_tree.column(c, width=_px(w), minwidth=_px(60), anchor=tk.W)
-        self.rename_tree.tag_configure("wait", foreground="#666666")
-        self.rename_tree.tag_configure("done", foreground="#0A8A0A")
-        self.rename_tree.tag_configure("fail", foreground="#C00000")
-        self.rename_tree.tag_configure("skip", foreground="#B07000")
+        self.rename_tree.tag_configure("wait", foreground=self.theme_colors["muted"])
+        self.rename_tree.tag_configure("done", foreground=self.theme_colors["ok"])
+        self.rename_tree.tag_configure("fail", foreground=self.theme_colors["bad"])
+        self.rename_tree.tag_configure("skip", foreground=self.theme_colors["warn"])
 
         vsb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.rename_tree.yview)
         hsb = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=self.rename_tree.xview)
@@ -8096,7 +8227,7 @@ function doSearch() {{
         if skip_actions:
             summary_text += "\n另有 {} 条跳过不处理（{}）".format(len(skip_actions), skip_reason_text)
 
-        ttk.Label(summary_frame, text=summary_text, wraplength=_px(860), font=("Microsoft YaHei", 10), justify=tk.LEFT).pack(anchor=tk.W)
+        ttk.Label(summary_frame, text=summary_text, wraplength=_px(860), font=(UI_FONT, UI_FONT_SIZE), justify=tk.LEFT).pack(anchor=tk.W)
 
         # 特别警告
         move_count = type_counts.get("同盘移动", 0)
@@ -8107,7 +8238,7 @@ function doSearch() {{
                 warn_text += "⚠ 同盘移动：源目录文件将移走，DB路径将更新到新位置；"
             if downgrade_count > 0:
                 warn_text += "⚠ 降级移回：评分低于阈值的文件将移回原始目录；"
-            ttk.Label(summary_frame, text=warn_text, foreground="red", wraplength=_px(860), font=("Microsoft YaHei", 9)).pack(anchor=tk.W, pady=(4, 0))
+            ttk.Label(summary_frame, text=warn_text, foreground="red", wraplength=_px(860), font=(UI_FONT, UI_FONT_SMALL)).pack(anchor=tk.W, pady=(4, 0))
 
         # ---- 动作列表（Treeview） ----
         tree_frame = ttk.Frame(win)
@@ -8136,11 +8267,12 @@ function doSearch() {{
             tree.column("src_short", width=_px(200), minwidth=_px(80))
             tree.column("dst_short", width=_px(200), minwidth=_px(80))
 
-            # 颜色标签
-            tree.tag_configure("move", foreground="#CC6600")
-            tree.tag_configure("copy", foreground="#0066CC")
-            tree.tag_configure("change", foreground="#009900")
-            tree.tag_configure("downgrade", foreground="#CC0000")
+            # 颜色标签（跟随主题语义色）
+            _c = self.theme_colors
+            tree.tag_configure("move", foreground=_c["warn"])
+            tree.tag_configure("copy", foreground=_c["info"])
+            tree.tag_configure("change", foreground=_c["ok"])
+            tree.tag_configure("downgrade", foreground=_c["bad"])
 
             type_tag_map = {
                 "同盘移动": "move",
@@ -8654,7 +8786,7 @@ a:hover {{ text-decoration: underline; }}
         self.book_progress_label = tk.StringVar(value="")
         ttk.Label(row2, textvariable=self.book_progress_label).pack(side=tk.LEFT, padx=4)
 
-        self.book_result = scrolledtext.ScrolledText(tab, font=("Consolas", 10))
+        self.book_result = scrolledtext.ScrolledText(tab, font=(MONO_FONT, MONO_FONT_SIZE))
         self.book_result.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
 
     def _start_book(self):
