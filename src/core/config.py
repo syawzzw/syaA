@@ -32,6 +32,7 @@ DEFAULT_CONFIG = {
     "rename_path": "",
     "theme": "light",
     "window_geometry": "",
+    "log_height": 224,          # 底部日志面板高度（逻辑像素，可拖拽分隔条调整）
 }
 
 

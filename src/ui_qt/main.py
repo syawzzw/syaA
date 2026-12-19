@@ -9,8 +9,8 @@ import time
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QMainWindow, QStackedWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QMainWindow, QSizePolicy, QSplitter,
+                               QStackedWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from src.core import library as lib
 from src.core.config import save_config
@@ -37,6 +37,12 @@ PAGE_META = {
 PAGE_CLASSES = [pages_crawl.ForumPage, pages_crawl.BookPage, pages_media.BiliPage, pages_media.DouyinPage,
                 pages_media.VideoPage, pages_media.MagnetPage, pages_files.RenamePage, pages_files.FlattenPage,
                 pages_data.DbPage, pages_files.FilePage]
+
+# 底部日志面板高度（逻辑像素，含标题按钮行）。分隔条可拖拽，实际值记在 gui_config.json 的 log_height。
+LOG_H_DEFAULT = 224      # 默认：日志可见区约 9 行
+LOG_H_MIN = 128          # 最小：与改动前一致，日志可见区约 3 行
+LOG_H_MAX = 560
+PAGE_H_MIN = 160         # 页面区至少保留的高度，防止日志区拖太大把页面压没
 
 
 class MainWindow(QMainWindow):
@@ -78,8 +84,17 @@ class MainWindow(QMainWindow):
             page = cls(self)
             self.pages[name_] = page
             self.stack.addWidget(page)
-        rl.addWidget(self.stack, 1)
-        self._build_log_panel(rl)
+        # 页面区与日志区之间用分隔条：日志高度可拖拽，实际高度记在配置里
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(6)
+        self.split.addWidget(self.stack)
+        self.stack.setMinimumHeight(PAGE_H_MIN)      # 日志区拖到最大时页面区仍留一块
+        self._build_log_panel()
+        self.split.addWidget(self._log_panel)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
+        rl.addWidget(self.split, 1)
         self._build_statusbar(rl)
         top.addWidget(right, 1)
         lay.addLayout(top)
@@ -100,6 +115,7 @@ class MainWindow(QMainWindow):
         self._bind_config_fields()
         self.set_theme(theme.name)
         self.refresh_statusbar()
+        QTimer.singleShot(0, self._restore_log_height)        # 布局生效后把日志区调到上次的高度
 
         # ---- 定时器：日志 / 进度 / 回调 ----
         self._t_log = QTimer(self)
@@ -131,24 +147,35 @@ class MainWindow(QMainWindow):
     def _cfg(self, key, default=""):
         return self.bridge.config.get(key, default)
 
-    def _build_log_panel(self, parent_layout):
-        """底部运行日志：可折叠，是全站实时日志的唯一出口。"""
+    def _build_log_panel(self):
+        """底部运行日志：可折叠、可拖拽调高度，是全站实时日志的唯一出口。"""
         panel = QWidget()
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(24, 0, 24, 10)
         lay.setSpacing(6)
         self.log_view = MonoView("运行日志会显示在这里", mono=True)
-        self.log_view.setFixedHeight(84)
+        # 高度交给分隔条控制；这里只兜底最小值，避免被拖到看不见日志
+        self.log_view.setMinimumHeight(LOG_H_MIN - 44)
+        # 垂直方向忽略 sizeHint：QPlainTextEdit 的高度建议会随日志行数增长，
+        # 不忽略的话日志一多面板就自己变高，把拖拽出来的尺寸冲掉
+        self.log_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.log_view.setFont(font(F_MONO, mono=True))
         lay.addWidget(self.log_view)
-        bar = hrow(Txt("运行日志", "secondary", F_SMALL), None,
+        # 直接持有按钮引用：hrow 末尾会补一个 stretch，用 itemAt(count-1) 取到的是 spacer（None）
+        self._btn_log_toggle = PillButton("收起", "ghost", size="small", clicked=self.toggle_log)
+        bar = hrow(Txt("运行日志", "secondary", F_SMALL),
+                   Txt("拖拽上边缘可调整高度", "tertiary", F_SMALL), None,
                    PillButton("清空", "ghost", size="small", clicked=self.log_view.clear),
-                   PillButton("收起", "ghost", size="small", clicked=self.toggle_log))
-        self._btn_log_toggle = bar.itemAt(bar.count() - 1).widget()
+                   self._btn_log_toggle)
         lay.addLayout(bar)
-        parent_layout.addWidget(panel)
+        panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        panel.setMinimumHeight(LOG_H_MIN)        # 分隔条拖到底也留出最小高度，标题按钮行不被挤掉
         self._log_panel = panel
         self._log_collapsed = False
+        try:
+            self._log_height = int(self._cfg("log_height", LOG_H_DEFAULT) or LOG_H_DEFAULT)
+        except (TypeError, ValueError):
+            self._log_height = LOG_H_DEFAULT
 
     def _build_statusbar(self, parent_layout):
         bar = QWidget()
@@ -221,6 +248,10 @@ class MainWindow(QMainWindow):
         c["theme"] = theme.name
         g = self.geometry()
         c["window_geometry"] = "{}x{}+{}+{}".format(g.width(), g.height(), g.x(), g.y())
+        # 日志面板高度：只在展开时取当前值，收起时保留收起前记住的高度
+        if not getattr(self, "_log_collapsed", False):
+            self._remember_log_height()
+        c["log_height"] = int(self._log_height)
         try:
             return save_config(c)
         except Exception as e:
@@ -278,9 +309,33 @@ class MainWindow(QMainWindow):
             pass
 
     def toggle_log(self):
-        self._log_collapsed = not self._log_collapsed
-        self.log_view.setVisible(not self._log_collapsed)
+        if self._log_collapsed:
+            self.log_view.setVisible(True)
+            self._log_collapsed = False
+            QTimer.singleShot(0, self._restore_log_height)    # 展开后恢复收起前的高度
+        else:
+            self._remember_log_height()                       # 收起前记住当前高度
+            self.log_view.setVisible(False)
+            self._log_collapsed = True
         self._btn_log_toggle.setText("展开" if self._log_collapsed else "收起")
+
+    def _remember_log_height(self):
+        """记下当前日志面板高度（夹在允许范围内），供保存配置和展开时使用。"""
+        try:
+            self._log_height = max(LOG_H_MIN, min(LOG_H_MAX, int(self._log_panel.height())))
+        except Exception:
+            pass
+
+    def _restore_log_height(self):
+        """把日志面板高度恢复到配置里的值（拖拽分隔条后由 save_config 记录）。"""
+        if getattr(self, "_log_collapsed", False):
+            return
+        total = self.split.height()
+        if total <= 0:
+            return
+        h = max(LOG_H_MIN, min(LOG_H_MAX, int(self._log_height)))
+        h = min(h, max(LOG_H_MIN, total - PAGE_H_MIN))        # 给页面区留够空间
+        self.split.setSizes([total - h, h])
 
     def clear_log(self):
         self.log_view.clear()

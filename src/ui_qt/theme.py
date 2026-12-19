@@ -201,6 +201,10 @@ def build_qss():
     QScrollBar::handle:vertical:hover {{ background: {tertiary}; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+    QSplitter::handle:vertical {{ height: 6px; background: transparent; }}
+    QSplitter::handle:vertical:hover {{ background: {border}; }}
+    QSplitter::handle:horizontal {{ width: 6px; background: transparent; }}
+    QSplitter::handle:horizontal:hover {{ background: {border}; }}
     QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 2px; }}
     QScrollBar::handle:horizontal {{ background: {border}; border-radius: 4px; min-width: 28px; }}
     QHeaderView::section {{ background: {control}; color: {secondary}; border: none;

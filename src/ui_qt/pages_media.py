@@ -6,7 +6,7 @@ import sqlite3
 import time
 
 from PySide6.QtGui import QDesktopServices, QTextOption
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QTextBrowser
 
 from src.core import library as lib
@@ -208,7 +208,10 @@ class VideoPage(Page):
         self.info.setOpenLinks(False)
         self.info.setFrameShape(QTextBrowser.Shape.NoFrame)
         self.info.setFont(font(F_MONO, mono=True))
-        self.info.setWordWrapMode(QTextOption.WrapMode.NoWrap)
+        # 不要横向滚动：内容一律按控件宽度折行（长路径无空格，用 Anywhere 才能断开）
+        self.info.setLineWrapMode(QTextBrowser.LineWrapMode.WidgetWidth)
+        self.info.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.info.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.info.setMinimumWidth(520)
         self.info.anchorClicked.connect(self._anchor)
         split.addWidget(self.info, 1)
@@ -254,9 +257,12 @@ class VideoPage(Page):
         if v.get("updated_at"):
             suffix = " ({})".format(v["last_action"]) if v.get("last_action") else ""
             rows.append(("更新", v["updated_at"] + suffix))
-        table = "".join("<tr><td style='color:{s};padding-right:14px;'>{k}</td><td>{val}</td></tr>".format(
-            s=t("secondary"), k=k, val=self._esc(val)) for k, val in rows)
-        parts.append("<table style='white-space:pre;'>{}</table>".format(table))
+        # 表格不设 white-space:pre，长路径按宽度折行，避免出现横向滚动
+        table = "".join(
+            "<tr><td width='1%' valign='top' style='color:{s};padding-right:14px;white-space:nowrap;'>{k}</td>"
+            "<td valign='top' style='word-break:break-all;'>{val}</td></tr>".format(
+                s=t("secondary"), k=k, val=self._esc(val)) for k, val in rows)
+        parts.append("<table width='100%' cellspacing='0' cellpadding='2'>{}</table>".format(table))
         if v["performer"]:
             if judge_performer(v["performer"]):
                 tag = self._tag("黑名单", "bad")
