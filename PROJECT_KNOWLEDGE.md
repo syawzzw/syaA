@@ -10,8 +10,8 @@
 |------|------|
 | 仓库 | git@github.com:syawzzw/syaA.git |
 | 本地路径 | F:\pycode\SyaA\syaA |
-| 技术栈 | Python + Tkinter GUI + SQLite (syaA.db) |
-| 启动方式 | `start.bat` 或 `python main.py`（入口：`src/url/gui_app.py` → `SyaApp`） |
+| 技术栈 | Python + PySide6 (Qt) GUI + SQLite (syaA.db)；旧版 Tkinter 界面保留备用 |
+| 启动方式 | `start.bat` 或 `py -3.12 main.py`（Qt 版：`src/ui_qt/main.py` → `MainWindow`）；旧版 Tk 界面：`py -3.12 main_tk.py`（`src/url/gui_app.py` → `SyaApp`） |
 | 主文件 | `src/url/gui_app.py`（~7000+ 行），SyaApp 类包含 6 个 Tab |
 | 配置文件 | `gui_config.json`（自动保存/加载所有输入框值） |
 | 数据库 | SQLite，DB_PATH = 项目根目录/syaA.db |
@@ -263,9 +263,12 @@ output/离线网页/
 
 | 文件 | 说明 |
 |------|------|
-| `src/url/gui_app.py` | 主文件，~7000+行，SyaApp 类 |
-| `main.py` | 入口 |
-| `start.bat` | Windows 启动脚本 |
+| `src/url/gui_app.py` | 旧版 Tk 界面，SyaApp 类（保留备用） |
+| `src/core/` | 业务逻辑（数据库、爬虫、文件、配置等），不依赖界面 |
+| `src/ui_qt/` | Qt 版界面（10 页），`main.py` 中的 `MainWindow` |
+| `main.py` | 入口，启动 Qt 版界面（`py -3.12 main.py`） |
+| `main_tk.py` | 旧版 Tk 界面入口 |
+| `start.bat` | Windows 启动脚本（Qt 版） |
 | `syaA.db` / `syaA.db.bak` | 数据库 / 备份 |
 | `gui_config.json` | GUI 配置持久化 |
 | `GUIDE.md` | 使用指南 |

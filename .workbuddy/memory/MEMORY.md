@@ -5,7 +5,7 @@
 - 本地路径：F:\pycode\SyaA\syaA
 - 技术栈：Python + Tkinter GUI + SQLite (syaA.db)
 - 数据库：SQLite（非 MySQL），表 av / black_table / good_performer，DB_PATH = 项目根目录/syaA.db
-- 启动方式：start.bat 或 python main.py（入口：src/url/gui_app.py → SyaApp）
+- 启动方式：start.bat 或 py -3.12 main.py（默认入口 = Qt 版：src/ui_qt/main.py → MainWindow，需 PySide6）；旧版 Tk 界面保留：py -3.12 main_tk.py（src/url/gui_app.py → SyaApp）。桌面启动器 C:\Users\sya\Desktop\syaA.bat 执行的是 F:\python\python.exe main.py
 
 ## 数据库结构
 - av 表主键：numbers_name（TEXT，非自增，含标题后缀）

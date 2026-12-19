@@ -26,8 +26,9 @@
 ## 1. 项目概览
 
 - **项目路径**: `f:\pycode\SyaA\syaA`
-- **入口文件**: `main.py` → 启动 `src/url/gui_app.py` 中的 `SyaApp`
-- **技术栈**: Python + Tkinter (ttk.Notebook) + SQLite
+- **入口文件**: `main.py` → 启动 Qt 版界面 `src/ui_qt/main.py` 中的 `MainWindow`（需要 PySide6，用 `py -3.12` 运行）
+- **旧版界面**: `main_tk.py` → 启动 `src/url/gui_app.py` 中的 `SyaApp`（Tk 版，保留备用）
+- **技术栈**: Python + PySide6 (Qt) + SQLite；旧版界面为 Tkinter
 - **数据库**: SQLite，数据库文件 `syaA.db`（项目根目录，可放云盘多机同步）
 - **核心特性**: 所有耗时操作在子线程运行，不阻塞 UI；线程安全日志；配置持久化
 
@@ -35,7 +36,8 @@
 
 | 文件 | 说明 |
 |------|------|
-| `main.py` | 入口，启动 GUI |
+| `main.py` | 入口，启动 Qt 版 GUI（`src/ui_qt/`） |
+| `main_tk.py` | 旧版 Tk 界面入口（`src/url/gui_app.py`），保留备用 |
 | `src/url/gui_app.py` | **主 GUI 应用**，6个 Tab，约 2100 行 |
 | `src/url/getUrl.py` | 旧版命令行工具（功能保留，GUI 版从此提取） |
 | `gui_config.json` | 持久化配置文件 |
@@ -46,10 +48,12 @@
 
 ```bash
 cd f:\pycode\SyaA\syaA
-python main.py
+py -3.12 main.py
 ```
 
-窗口大小：1100×750，最小 900×600。
+旧版 Tk 界面：`py -3.12 main_tk.py`（或 `start_tk.bat`）。
+
+Qt 版窗口：默认 1200×880，最小 1080×720。
 
 ---
 
